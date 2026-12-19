@@ -1,5 +1,6 @@
 package com.dierks.craftbridge.client;
 
+import com.dierks.craftbridge.link.ItemIdentity;
 import com.dierks.craftbridge.link.LinkProtocol;
 import com.mojang.logging.LogUtils;
 import net.minecraft.client.Minecraft;
@@ -33,10 +34,25 @@ public final class CatalogCache {
 
     private static final Logger LOGGER = LogUtils.getLogger();
 
+    /**
+     * A catalog, decoded: the items, and how the server says they are told apart.
+     *
+     * @param rules {@link ItemIdentity.Rules#LEGACY} for a catalog from a server before 0.20,
+     *              which marks nothing: the name, or else every component, as it always was
+     */
+    public record Catalog(List<ItemStack> stacks, ItemIdentity.Rules rules) {
+        public static final Catalog EMPTY = new Catalog(List.of(), ItemIdentity.Rules.LEGACY);
+    }
+
     private CatalogCache() {
     }
 
     private static Path file() {
+        return file("catalog");
+    }
+
+    /** This server's file of the given kind under {@code config/craftbridge-client/}. */
+    static Path file(String extension) {
         ServerData server = Minecraft.getInstance().getCurrentServer();
         String name = server == null ? "local" : server.ip;
         StringBuilder safe = new StringBuilder();
@@ -44,7 +60,7 @@ public final class CatalogCache {
             safe.append(Character.isLetterOrDigit(c) ? c : '_');
         }
         return Minecraft.getInstance().gameDirectory.toPath()
-                .resolve("config").resolve("craftbridge-client").resolve(safe + ".catalog");
+                .resolve("config").resolve("craftbridge-client").resolve(safe + "." + extension);
     }
 
     /** Keep the payload exactly as it arrived: it carries its own protocol version. */
@@ -60,15 +76,15 @@ public final class CatalogCache {
     }
 
     /**
-     * The stored catalog's items, decoded, or an empty list when there is none we can read.
+     * The stored catalog, decoded, or an empty one when there is none we can read.
      * Every way of coming back empty says so in the log: an empty list here is otherwise
      * indistinguishable from a server with no custom items.
      */
-    public static List<ItemStack> stacks() {
+    public static Catalog read() {
         RegistryAccess registries = ClientRegistries.current();
         if (registries == null) {
             LOGGER.info("CraftBridge: not reading the item catalog: no connection to decode it against");
-            return List.of();
+            return Catalog.EMPTY;
         }
         byte[] payload;
         Path path;
@@ -76,12 +92,12 @@ public final class CatalogCache {
             path = file();
             if (!Files.isRegularFile(path)) {
                 LOGGER.info("CraftBridge: no stored item catalog for this server yet ({})", path);
-                return List.of();
+                return Catalog.EMPTY;
             }
             payload = Files.readAllBytes(path);
         } catch (IOException e) {
             LOGGER.warn("CraftBridge: could not read the item catalog: {}", e.toString());
-            return List.of();
+            return Catalog.EMPTY;
         }
         List<LinkProtocol.CatalogEntry> entries;
         try {
@@ -89,30 +105,42 @@ public final class CatalogCache {
         } catch (RuntimeException e) {
             // Written by another version of the protocol: ignore it, the server will resend.
             LOGGER.info("CraftBridge: ignoring a stored item catalog this version cannot read ({})", e.toString());
-            return List.of();
+            return Catalog.EMPTY;
         }
-        List<ItemStack> stacks = decode(entries, registries);
-        LOGGER.info("CraftBridge: read {} of {} stored custom item(s) from {}", stacks.size(), entries.size(), path);
-        return stacks;
+        Catalog catalog = decode(entries, registries);
+        LOGGER.info("CraftBridge: read {} of {} stored custom item(s) from {}{}", catalog.stacks().size(),
+                entries.size(), path, describe(catalog.rules()));
+        return catalog;
+    }
+
+    /** How this catalog's items are told apart, for the log. */
+    private static String describe(ItemIdentity.Rules rules) {
+        if (ItemIdentity.Rules.LEGACY.equals(rules)) {
+            return "";
+        }
+        return "; told apart by " + (rules.pdcKeys().isEmpty() ? "" : "the plugin keys " + rules.pdcKeys() + " and ")
+                + "custom data for " + rules.dataItems().size() + " item(s)";
     }
 
     /**
-     * Decode a catalog's items. An entry this client cannot decode costs that entry only, not
-     * the whole catalog: it is named in the log and left out.
+     * Decode a catalog's items and read its rules. An entry this client cannot decode costs
+     * that entry only, not the whole catalog: it is named in the log and left out.
      */
-    public static List<ItemStack> decode(List<LinkProtocol.CatalogEntry> entries, RegistryAccess registries) {
+    public static Catalog decode(List<LinkProtocol.CatalogEntry> entries, RegistryAccess registries) {
         List<ItemStack> stacks = new ArrayList<>(entries.size());
+        List<ItemIdentity.Marked> marked = new ArrayList<>(entries.size());
         for (LinkProtocol.CatalogEntry entry : entries) {
             try {
                 ItemStack stack = ItemBlobs.decode(entry.item(), registries);
                 if (!stack.isEmpty()) {
                     stacks.add(stack);
+                    marked.add(new ItemIdentity.Marked(new StackFacts(stack).item(), entry.distinguishingKeys()));
                 }
             } catch (RuntimeException e) {
                 LOGGER.warn("CraftBridge: leaving out custom item \"{}\", which this client cannot read: {}",
                         entry.displayName(), e.toString());
             }
         }
-        return List.copyOf(stacks);
+        return new Catalog(List.copyOf(stacks), ItemIdentity.Rules.of(marked));
     }
 }

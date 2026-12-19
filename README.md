@@ -22,10 +22,10 @@ uninstalled. It has no items, no blocks, no keybinds of its own and no config.
 | NeoForge | 26.2.0.82+ | 26.3.0.16-beta+ |
 | JEI | 30.32.0.209 | 31.7.0.34 |
 | Side | **Client only.** Do not put it on the server. | |
-| Server | CraftBridge 0.14+ (link protocol 3) | CraftBridge 0.14+ on Paper 26.3 (link protocol 3) |
+| Server | CraftBridge 0.14+ (link protocol 3); 0.20+ for custom items' real recipes in JEI | CraftBridge 0.14+ on Paper 26.3 (link protocol 3); 0.20+ likewise |
 
 Every target is built from the same sources; download the jar whose name matches your
-Minecraft version and loader, e.g. `craftbridge-client-26.3-fabric-0.4.0.jar`.
+Minecraft version and loader, e.g. `craftbridge-client-26.3-fabric-0.5.0.jar`.
 
 ## What it does
 
@@ -66,9 +66,19 @@ Minecraft version and loader, e.g. `craftbridge-client-26.3-fabric-0.4.0.jar`.
   in creative (where middle-click copies a stack), or with an item on the cursor, the click is
   left alone. Another sorting mod that also uses middle-click will not fire while this is on;
   turn the toggle off in `/sort settings` to give the click back to it.
-* **Shows the server's custom items.** Renamed items carrying plugin data are not registry
-  entries of their own, so JEI has no tile for them and no way to look their recipes up. The
-  server sends a catalog of them and the mod registers each as a JEI subtype.
+* **Shows the server's custom items.** A plugin's custom item is a vanilla item carrying plugin
+  data, not a registry entry of its own, so JEI has no tile for it and no way to look its
+  recipes up. The server sends a catalog of them and the mod registers each as a JEI subtype,
+  drawn the way you see the item (with the resource pack's picture when your pack loaded) and
+  found by name in JEI's search. This includes items no recipe makes, when their plugin lists
+  them (crops, seeds).
+* **Shows their real recipes.** On a CraftBridge 0.20+ server, JEI's recipe pages show the
+  ingredients a recipe really takes: a Brownie is made of Batter and Chocolate, not of the bone
+  meal and bricks those are built on, and Fried Chicken is cooked from Breaded Chicken. This
+  covers crafting, furnace, smoker, blast furnace and campfire recipes, in JEI's own categories,
+  and "show recipe" / "show uses" work from a tile and from the item in your hand, with or
+  without the pack's picture on it. On NeoForge, which a Paper server cannot sync recipes to,
+  these are the server recipes JEI shows.
 
 ## Not in scope
 
@@ -89,11 +99,15 @@ Each target's Minecraft, JEI, Fabric and NeoForge versions are pinned in
 `versions/<minecraft>.properties`; everything else is shared. Adding a Minecraft version means
 adding a file there and a matrix entry in `.github/workflows/build.yml`.
 
+`./gradlew build` also runs the tests in `common/src/test/java` (through the Fabric module):
+the wire protocol, the item identity rules, and the recipe building against the game's own item
+and recipe classes, for whichever Minecraft the build targets.
+
 ## Layout
 
 ```
 versions/  per-Minecraft dependency versions, one .properties file per target
-common/    shared sources, compiled by both loader modules (not a Gradle project of its own)
+common/    shared sources and tests, compiled by both loader modules (not a Gradle project of its own)
 fabric/    Fabric entry point and metadata
 neoforge/  NeoForge entry point and metadata
 ```
@@ -105,16 +119,25 @@ code compiles unchanged on either side, and each loader module simply adds
 `mappings` dependency — there are no mappings left to apply.)
 
 `common/src/main/java/com/dierks/craftbridge/link/` is **the same code as the plugin's own
-`link` package**, copied rather than shared. It is the wire contract: pure framing, no
+`link` package**, copied rather than shared (`LinkProtocol`, `ItemIdentity`, `SnapshotTracker`,
+`VarInts`). It is the wire contract: pure framing, no
 Minecraft and no Bukkit, so both sides can be sure they agree. Every payload starts with a
 protocol version, and a mismatched pair refuses to talk rather than misreading each other:
 this release speaks version 3, and on a server that speaks 2 (CraftBridge 0.13) the mod stays
 dormant, the log says why, and the server or the mod says so once in chat.
 When you change it, change it in both repositories and release them together.
 
-The two copies are identical today but for one import line, because the plugin still keeps
-`VarInts` beside its JEI code; it moves next to `link` there so the copies can be diffed byte
-for byte.
+What 0.5.0 adds needed no new version: the recipes come on a channel of their own
+(`craftbridge:recipes`), which a server only sends to a mod that listens on it and a mod only
+expects from a server whose hello carries the `FLAG_RECIPES` bit; and the rules for telling
+custom items apart ride in a per-entry field of the catalog that was always there. So 0.5.0 on
+a CraftBridge before 0.20 behaves as 0.4.0 did (and drops any recipes it had stored for that
+server), and 0.4.0 on CraftBridge 0.20 is simply not sent the new message.
+
+The two copies of `LinkProtocol` are identical today but for one import line, because the
+plugin still keeps `VarInts` beside its JEI code; it moves next to `link` there so the copies
+can be diffed byte for byte. `ItemIdentity` is identical outright. Their tests are shared the
+same way (`common/src/test/java/.../link/`), and pin every payload's bytes.
 
 The loader-specific classes do two things each: register the payload types, and pass the
 connection's join/leave/tick events to `CraftBridgeClient`. Everything the mod actually does
@@ -141,6 +164,36 @@ is in `common/`.
   well: they arrive with the recipes, so a recipe an admin saves mid-session brings its custom
   item along. A resource reload (F3+T) does not help: it rebuilds JEI's ingredient filter
   without re-running its plugins, so the catalog is not re-read.
+* **How a custom item is told apart.** JEI asks, for a stack in its list, in a recipe slot or in
+  your hand, what sets it apart from a plain one of its item (`CatalogSubtypes`, rules in the
+  shared `link/ItemIdentity`). In order: the plugin-data key the server said names the item,
+  when the stack carries one; else its custom name; else, where the server said so for that
+  item, its custom data alone, so the resource pack's model on a held food does not make it a
+  different item from its tile; else every component, so items told apart by nothing but a
+  texture stay apart. The server states the first and third per catalog entry. A catalog from a
+  CraftBridge before 0.20 states nothing, which leaves exactly the old rule: the name, or else
+  everything.
+* **Custom items on an item JEI already tells apart.** JEI keeps one subtype rule per item and
+  its own plugin, which loads first, has one for potions (and enchanted books, fireworks and a
+  few more). A server's drinks are built on a potion, and JEI's potion rule looks only at the
+  potion type, which they do not have: they would all be one ingredient. For such an item the
+  mod keeps JEI's rule and lays the custom items over it (`SubtypeLayers`): a stack that is one
+  of the server's custom items gets its own key, every other stack of that item is answered by
+  JEI's rule as before. JEI's API cannot replace a rule, so this reaches into JEI's
+  registration by reflection; a test runs it against the pinned JEI build, and if it ever stops
+  working the log says so and the mod registers as it used to.
+* **How the real recipes reach JEI.** Recipes synced through Fabric API go through vanilla's
+  serializers, which keep a result's components and reduce an ingredient to its item type. The
+  link's `craftbridge:recipes` message carries the stacks whole. Each recipe is rebuilt as a
+  subclass of the vanilla recipe class it stands for (`ExactRecipes`), with the same recipe id
+  and with only `display()` replaced, because that is what JEI's own crafting and cooking
+  categories draw from and index by. Once JEI is up, the synced copy with the same id is hidden
+  through JEI's recipe manager, so each recipe shows once. They are stored in
+  `config/craftbridge-client/<server>.recipes` and read whenever JEI loads its plugins, like
+  the catalog; JEI is restarted once when a different set (or a different catalog) arrives, not
+  when the same one arrives again. A server that stops sending them (an older plugin, or no
+  CraftBridge at all at that address) has its stored recipes dropped. One recipe the mod cannot
+  read is left out and named in the log; JEI keeps the synced copy of that one.
 * **The hello is sent a second after joining, not on the join tick.** A Bukkit server announces
   the channels its plugins listen on shortly after the player joins; a message sent before that
   announcement can be dropped as unknown. It is retried twice and then dropped.

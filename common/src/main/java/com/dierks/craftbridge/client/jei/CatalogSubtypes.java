@@ -1,15 +1,15 @@
 package com.dierks.craftbridge.client.jei;
 
+import com.dierks.craftbridge.client.StackFacts;
+import com.dierks.craftbridge.link.ItemIdentity;
 import mezz.jei.api.ingredients.subtypes.ISubtypeInterpreter;
 import mezz.jei.api.ingredients.subtypes.UidContext;
-import net.minecraft.core.component.DataComponentPatch;
-import net.minecraft.core.component.DataComponents;
-import net.minecraft.network.chat.Component;
 import net.minecraft.world.item.ItemStack;
 
 /**
  * What makes two stacks of the same item different, as far as the server's custom items are
- * concerned.
+ * concerned. The rules themselves are {@link ItemIdentity}'s, shared with the plugin; this is
+ * where JEI asks.
  *
  * <p>The name, when there is one. A server's custom item is a vanilla item the plugin dressed
  * up, and the name is the part of that costume which is both stable and the thing the player
@@ -22,9 +22,16 @@ import net.minecraft.world.item.ItemStack;
  * copy in the player's inventory. Keying on all of it split one item into two: JEI knew a
  * recipe for the one in its list and none for the one in the hand.
  *
- * <p>Only when there is no name at all does the patch decide, so that items told apart by
- * nothing but a texture are still told apart. Two custom items sharing an item and a name
- * become one entry here — they are the same item to anyone looking at them.
+ * <p>The same goes for an unnamed item's look. A server's food is tagged "pizza" by its plugin
+ * and wears the resource pack's model only for a player whose pack loaded, so the pizza in the
+ * hand and the pizza a recipe makes differ by a component and are still one item. Since
+ * CraftBridge 0.20 the server says, per item, when the plugin's data is what tells stacks
+ * apart, and then the look is left out of it. On a server that does not say (anything before
+ * 0.20) the old rule holds exactly: with no name at all, the whole patch decides, so that
+ * items told apart by nothing but a texture are still told apart.
+ *
+ * <p>Two custom items sharing an item and a name become one entry here: they are the same
+ * item to anyone looking at them.
  */
 final class CatalogSubtypes implements ISubtypeInterpreter<ItemStack> {
 
@@ -38,13 +45,16 @@ final class CatalogSubtypes implements ISubtypeInterpreter<ItemStack> {
         return key(stack);
     }
 
-    /** What sets this stack apart from a plain one of its item, or null when nothing does. */
+    /**
+     * What sets this stack apart from a plain one of its item, or null when nothing does, under
+     * the rules JEI was last given ({@link CustomItems#rules()}): the same answer for a stack in
+     * JEI's list, in a recipe and in the player's hand.
+     */
     static Object key(ItemStack stack) {
-        Component name = stack.get(DataComponents.CUSTOM_NAME);
-        if (name != null) {
-            return name.getString();
-        }
-        DataComponentPatch patch = stack.getComponentsPatch();
-        return DataComponentPatch.EMPTY.equals(patch) ? null : patch;
+        return key(stack, CustomItems.rules());
+    }
+
+    static Object key(ItemStack stack, ItemIdentity.Rules rules) {
+        return ItemIdentity.subtype(new StackFacts(stack), rules);
     }
 }

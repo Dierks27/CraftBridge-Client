@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.5.0
+
+**For the new JEI pages the server needs CraftBridge 0.20.0.** The link is still protocol version
+3: this mod works with CraftBridge 0.14 to 0.19 exactly as 0.4.0 did, and 0.4.0 keeps working on
+0.20.
+
+### New
+
+* **Real ingredients in JEI.** Recipes for the server's custom items show what they really take:
+  a Brownie is Batter and Chocolate, not bone meal and bricks; Fried Chicken is cooked from
+  Breaded Chicken, not a rabbit hide. Crafting, furnace, smoker, blast furnace and campfire
+  recipes, in JEI's own categories, each shown once.
+* **Recipes on NeoForge.** A Paper server cannot sync its recipes to a NeoForge client; with
+  CraftBridge 0.20 the server's own recipes now show there too.
+* **Tiles look like the item in your hand.** A custom item's tile, and the item in every recipe
+  slot, is drawn with the resource pack's picture when your pack loaded and as the plain item
+  when it did not.
+* **Show recipe / show uses from your hand.** A held custom item matches its tile whether or not
+  it has the pack's picture on it, has been renamed, or carries other data. Named items and
+  textured heads are matched as before.
+* **Items with no recipe get a tile** when their plugin lists them (crops, seeds).
+
+### Fixed
+
+* Custom items built on a potion (a server's drinks) were one JEI ingredient, sharing a tile and
+  each other's recipes, and JEI logged "An interpreter is already registered" for the potion.
+  Each is its own item now, and vanilla potions are told apart by JEI's own rule as before.
+
+### Changed
+
+* JEI restarts itself once when the server's recipes or item rules differ from what it loaded,
+  as it already did for new custom items; not when the same ones arrive again.
+* The build runs unit tests now (`./gradlew build`).
+
 ## 0.4.0
 
 **Needs CraftBridge 0.14.0 on the server.** The link is now protocol version 3. On a 0.13 server
