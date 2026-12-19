@@ -20,6 +20,13 @@ sourceSets {
         java.srcDir("../common/src/main/java")
         resources.srcDir("../common/src/main/resources")
     }
+    test {
+        // The shared half's tests. They need no loader: the wire protocol and the item identity
+        // rules are plain Java, and the rest runs against the game's own classes, which Loom
+        // puts on the test classpath. They live here rather than in the NeoForge module only
+        // because one copy of them is enough; both targets run them (-PmcTarget).
+        java.srcDir("../common/src/test/java")
+    }
 }
 
 dependencies {
@@ -38,6 +45,20 @@ dependencies {
     compileOnly("mezz.jei:jei-$mc-common-api:$jei")
     compileOnly("mezz.jei:jei-$mc-fabric-api:$jei")
     runtimeOnly("mezz.jei:jei-$mc-fabric:$jei")
+
+    // The tests also run the few places that lean on the pinned JEI build against that build's
+    // own classes (its subtype registration, its crafting category): compile against the full
+    // jar, which is already on the test runtime classpath through runtimeOnly above.
+    testCompileOnly("mezz.jei:jei-$mc-common-api:$jei")
+    testCompileOnly("mezz.jei:jei-$mc-fabric:$jei")
+
+    testImplementation(platform("org.junit:junit-bom:5.11.4"))
+    testImplementation("org.junit.jupiter:junit-jupiter")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+}
+
+tasks.test {
+    useJUnitPlatform()
 }
 
 // The default client and server run configurations are left as Loom generates them: this is a

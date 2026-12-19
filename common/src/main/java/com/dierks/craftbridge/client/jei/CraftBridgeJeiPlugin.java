@@ -2,6 +2,7 @@ package com.dierks.craftbridge.client.jei;
 
 import com.dierks.craftbridge.client.CatalogCache;
 import com.dierks.craftbridge.client.RecipeResults;
+import com.dierks.craftbridge.link.ItemIdentity;
 import com.mojang.logging.LogUtils;
 import mezz.jei.api.IModPlugin;
 import mezz.jei.api.JeiPlugin;
@@ -9,6 +10,7 @@ import mezz.jei.api.constants.RecipeTypes;
 import mezz.jei.api.recipe.transfer.IRecipeTransferHandlerHelper;
 import mezz.jei.api.recipe.transfer.IRecipeTransferInfo;
 import mezz.jei.api.registration.IExtraIngredientRegistration;
+import mezz.jei.api.registration.IRecipeRegistration;
 import mezz.jei.api.registration.IRecipeTransferRegistration;
 import mezz.jei.api.registration.ISubtypeRegistration;
 import mezz.jei.api.runtime.IJeiRuntime;
@@ -67,51 +69,84 @@ public class CraftBridgeJeiPlugin implements IModPlugin {
      */
     @Override
     public void registerItemSubtypes(ISubtypeRegistration registration) {
-        List<ItemStack> custom = customItems();
+        Custom custom = customItems();
+        // The rules go in with the items: every key JEI asks for from here on, for a tile, a
+        // recipe slot or a stack in the hand, is worked out under the catalog JEI was given.
+        CustomItems.registered(custom.stacks(), custom.rules());
         Set<Item> seen = new HashSet<>();
-        for (ItemStack stack : custom) {
-            if (seen.add(stack.getItem())) {
+        StringJoiner layered = new StringJoiner(", ");
+        for (ItemStack stack : custom.stacks()) {
+            if (!seen.add(stack.getItem())) {
+                continue;
+            }
+            // An item JEI's own plugin already tells apart (a potion: the server's drinks are
+            // built on one) keeps that rule for every stack that is not a custom item.
+            if (SubtypeLayers.claim(registration, stack.getItem()) == SubtypeLayers.Claim.LAYERED) {
+                layered.add(String.valueOf(BuiltInRegistries.ITEM.getKey(stack.getItem())));
+            } else {
                 registration.registerSubtypeInterpreter(stack.getItem(), CatalogSubtypes.INSTANCE);
             }
         }
-        CustomItems.registered(custom);
         StringJoiner bases = new StringJoiner(", ");
         seen.forEach(item -> bases.add(String.valueOf(BuiltInRegistries.ITEM.getKey(item))));
-        LOGGER.info("CraftBridge: registered subtypes for {} custom item base(s) [{}]", seen.size(), bases);
+        LOGGER.info("CraftBridge: registered subtypes for {} custom item base(s) [{}]{}", seen.size(), bases,
+                layered.length() == 0 ? "" : "; over JEI's own rule for [" + layered + "]");
     }
 
     @Override
     public void registerExtraIngredients(IExtraIngredientRegistration registration) {
-        List<ItemStack> custom = customItems();
-        if (!custom.isEmpty()) {
-            registration.addExtraItemStacks(custom);
+        Custom custom = customItems();
+        if (!custom.stacks().isEmpty()) {
+            registration.addExtraItemStacks(custom.stacks());
         }
+    }
+
+    /**
+     * The server's recipes with their real ingredients, in JEI's own categories. The copies of
+     * the same recipes that came through Fabric's recipe sync are hidden once JEI is up
+     * ({@link #onRuntimeAvailable}).
+     */
+    @Override
+    public void registerRecipes(IRecipeRegistration registration) {
+        try {
+            ExactRecipeDisplays.register(registration);
+        } catch (RuntimeException e) {
+            // JEI must come up whatever a stored file holds: it then shows what it always did.
+            LOGGER.warn("CraftBridge: could not give JEI the server's exact recipes: {}", e.toString());
+        }
+    }
+
+    /** One of each custom item, and the rules that tell them apart. */
+    private record Custom(List<ItemStack> stacks, ItemIdentity.Rules rules) {
     }
 
     /**
      * The server's custom items, one of each: the stored catalog, plus the results of the
      * CraftBridge recipes the server has synced (Fabric only, and only on a CraftBridge server),
-     * which are current even when the stored catalog is a session behind.
+     * which are current even when the stored catalog is a session behind. The catalog comes
+     * first, so where both know an item the tile shows the look the server sent for this player.
      */
-    private static List<ItemStack> customItems() {
+    private static Custom customItems() {
+        CatalogCache.Catalog catalog = CatalogCache.read();
         Map<CustomItems.Key, ItemStack> unique = new LinkedHashMap<>();
-        for (ItemStack stack : CatalogCache.stacks()) {
-            unique.putIfAbsent(CustomItems.keyOf(stack), stack);
+        for (ItemStack stack : catalog.stacks()) {
+            unique.putIfAbsent(CustomItems.keyOf(stack, catalog.rules()), stack);
         }
         int fromCatalog = unique.size();
         for (ItemStack stack : RecipeResults.dressedUp()) {
-            unique.putIfAbsent(CustomItems.keyOf(stack), stack);
+            unique.putIfAbsent(CustomItems.keyOf(stack, catalog.rules()), stack);
         }
         if (unique.size() > fromCatalog) {
             LOGGER.info("CraftBridge: {} custom item(s) from the server's synced recipes that the stored"
                     + " catalog does not list yet", unique.size() - fromCatalog);
         }
-        return List.copyOf(unique.values());
+        return new Custom(List.copyOf(unique.values()), catalog.rules());
     }
 
     @Override
     public void onRuntimeAvailable(IJeiRuntime jeiRuntime) {
         JeiScreens.runtimeAvailable(jeiRuntime);
+        ExactRecipeDisplays.hideSyncedTwins(jeiRuntime.getRecipeManager());
     }
 
     @Override

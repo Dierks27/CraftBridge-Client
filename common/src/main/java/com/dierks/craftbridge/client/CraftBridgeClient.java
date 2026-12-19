@@ -81,6 +81,8 @@ public final class CraftBridgeClient {
     private int nextRequestId = 1;
     private int tick;
     private int helloAttemptsLeft;
+    /** Every hello went unanswered and that has been acted on; reset per connection. */
+    private boolean gaveUpOnHello;
     private int nextHelloTick;
     /** Set once the panel has drawn this session and the server has been told; reset per session. */
     private boolean drawnAcked;
@@ -113,6 +115,7 @@ public final class CraftBridgeClient {
         this.sender = sender;
         this.modVersion = modVersion;
         this.helloAttemptsLeft = HELLO_ATTEMPTS;
+        this.gaveUpOnHello = false;
         this.nextHelloTick = tick + FIRST_HELLO_TICKS;
     }
 
@@ -143,6 +146,7 @@ public final class CraftBridgeClient {
         storageFailures = 0;
         storage.clear();
         catalog = List.of();
+        RecipeCache.forget();
         JeiRestart.forget();
         com.dierks.craftbridge.client.jei.CraftCount.forget();
         helloAttemptsLeft = 0;
@@ -214,6 +218,7 @@ public final class CraftBridgeClient {
                         onTransferResult(LinkProtocol.decodeTransferResult(payload));
                 case LinkProtocol.CHANNEL_SESSION_END -> onSessionEnd(LinkProtocol.decodeSessionEnd(payload));
                 case LinkProtocol.CHANNEL_ITEM_CATALOG -> onItemCatalog(payload);
+                case LinkProtocol.CHANNEL_RECIPES -> onRecipes(payload);
                 default -> LOGGER.debug("CraftBridge: ignoring unknown channel {}", channel);
             }
         } catch (RuntimeException e) {
@@ -272,8 +277,22 @@ public final class CraftBridgeClient {
         // A hello may be the server starting over (a plugin reload) with no idea the panel is
         // up: say it again on the next frame drawn. A repeat the server did not need is ignored.
         drawnAcked = false;
-        LOGGER.info("CraftBridge: server plugin {} (mod {}); phantom slots {}; middle-click sort {}",
-                pluginVersion, modVersion, phantomSlotsOff ? "off for us" : "on", sortAllowed ? "on" : "off");
+        LOGGER.info("CraftBridge: server plugin {} (mod {}); phantom slots {}; middle-click sort {}; exact recipes {}",
+                pluginVersion, modVersion, phantomSlotsOff ? "off for us" : "on", sortAllowed ? "on" : "off",
+                hello.sendsRecipes() ? "sent" : "not sent by this server");
+        if (!hello.sendsRecipes()) {
+            // A plugin before 0.20: whatever recipes were kept from a newer one are not this
+            // server's any more. JEI goes back to exactly what the server syncs.
+            noRecipesFromThisServer();
+        }
+    }
+
+    /** This server sends no exact recipes: drop any that were stored for it, and tell JEI. */
+    private void noRecipesFromThisServer() {
+        if (RecipeCache.clear()) {
+            LOGGER.info("CraftBridge: this server does not send exact recipes; dropped the stored ones");
+        }
+        JeiRestart.recipesArrived(0);
     }
 
     private void onStorage(LinkProtocol.Storage message) {
@@ -361,6 +380,26 @@ public final class CraftBridgeClient {
         if (registries != null) {
             JeiRestart.catalogArrived(CatalogCache.decode(catalog, registries));
         }
+    }
+
+    /**
+     * One part of the server's recipes with their exact ingredients. Nothing changes until the
+     * set is complete; then it is stored for JEI's next start, and JEI is restarted if it is
+     * not the set it already loaded.
+     */
+    private void onRecipes(byte[] payload) {
+        RecipeCache.Stored set = RecipeCache.accept(payload);
+        if (set == null) {
+            return; // more parts to come
+        }
+        int bytes = 0;
+        for (byte[] part : set.parts()) {
+            bytes += part.length;
+        }
+        LOGGER.info("CraftBridge: the server's recipes with exact ingredients, {} part(s), {} bytes",
+                set.parts().size(), bytes);
+        RecipeCache.store(set);
+        JeiRestart.recipesArrived(set.fingerprint());
     }
 
     /** The first few names in a catalog, so the log says what arrived and not only how much. */
@@ -470,6 +509,12 @@ public final class CraftBridgeClient {
             helloAttemptsLeft--;
             nextHelloTick = tick + HELLO_RETRY_TICKS;
             send(LinkProtocol.CHANNEL_HELLO, LinkProtocol.encode(new LinkProtocol.ClientHello(modVersion)));
+        } else if (sender != null && pluginVersion == null && helloAttemptsLeft == 0 && !gaveUpOnHello
+                && tick - nextHelloTick >= 0) {
+            // Nobody answered: there is no CraftBridge here (any more). Recipes stored for this
+            // address belonged to a server that had it, and must not go on showing in JEI.
+            gaveUpOnHello = true;
+            noRecipesFromThisServer();
         }
         if (pending.isEmpty()) {
             return;

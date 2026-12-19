@@ -23,7 +23,8 @@ public record LinkPayload(CustomPacketPayload.Type<LinkPayload> type, byte[] dat
             LinkProtocol.CHANNEL_STORAGE,
             LinkProtocol.CHANNEL_TRANSFER_RESULT,
             LinkProtocol.CHANNEL_SESSION_END,
-            LinkProtocol.CHANNEL_ITEM_CATALOG);
+            LinkProtocol.CHANNEL_ITEM_CATALOG,
+            LinkProtocol.CHANNEL_RECIPES);
 
     /** Channels we send the server. */
     public static final List<String> TO_SERVER = List.of(
