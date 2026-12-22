@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.5.1
+
+### Fixed
+
+* **0.5.0 emptied JEI of the server's recipes on Fabric.** Its exact recipes went into JEI under
+  the same ids as the plain copies that arrive through Fabric's recipe sync. JEI treats two
+  recipes with one id as one and shows only the first, which was the plain copy; the mod then hid
+  the plain copies, so pressing R or U on a custom item found nothing. The exact recipes now have
+  ids of their own (the server's, plus `/craftbridge_exact`), and the [+] button still sends the
+  server its own id.
+* **A plain copy is hidden only when JEI is seen to show the exact one.** After hiding, the mod
+  looks for every exact recipe again and, if one is gone, shows the plain copies again. The worst
+  case is what 0.4.0 showed.
+
+### New
+
+* **The log says what JEI shows, not what it was asked to show.** Each time JEI starts, a few
+  `CraftBridge self-check` lines count the custom items that have a tile, the exact recipes JEI
+  returns, and the items R and U find nothing for. An empty file
+  `config/craftbridge-client/selfcheck-detail` adds every custom item's recipes and uses.
+
+### Known
+
+* JEI lists a custom item as an input of vanilla recipes that take its base item (Strawberry Jam,
+  built on a honey bottle, under Honey Block). Vanilla's recipes name an item type, and JEI
+  matches every kind of that item on purpose; its API gives a plugin no way to take one out.
+
+### Build
+
+* The 26.3 target compiles against JEI 31.17.0.109 (was 31.7.0.34).
+
 ## 0.5.0
 
 **For the new JEI pages the server needs CraftBridge 0.20.0.** The link is still protocol version

@@ -147,6 +147,7 @@ public class CraftBridgeJeiPlugin implements IModPlugin {
     public void onRuntimeAvailable(IJeiRuntime jeiRuntime) {
         JeiScreens.runtimeAvailable(jeiRuntime);
         ExactRecipeDisplays.hideSyncedTwins(jeiRuntime.getRecipeManager());
+        JeiSelfCheck.report(jeiRuntime, ExactRecipeDisplays.registeredRecipes(), "JEI is up");
     }
 
     @Override
