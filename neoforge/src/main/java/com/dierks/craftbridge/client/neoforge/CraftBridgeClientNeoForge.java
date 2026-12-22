@@ -50,6 +50,7 @@ public final class CraftBridgeClientNeoForge {
         NeoForge.EVENT_BUS.addListener(EventPriority.LOW, ScreenEvent.MouseButtonPressed.Pre.class,
                 CraftBridgeClientNeoForge::onScreenSortClick);
         UnicornHornNeoForge.register(modBus);
+        DressSkirtNeoForge.register(modBus);
     }
 
     private static void registerPayloads(RegisterPayloadHandlersEvent event) {
