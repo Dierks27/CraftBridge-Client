@@ -73,7 +73,8 @@ public class CraftBridgeJeiPlugin implements IModPlugin {
         thisStart = custom;
         // The rules go in with the items: every key JEI asks for from here on, for a tile, a
         // recipe slot or a stack in the hand, is worked out under the catalog JEI was given.
-        CustomItems.registered(custom.stacks(), custom.rules());
+        CustomItems.registered(custom.stacks().subList(0, custom.listed()),
+                custom.stacks().subList(custom.listed(), custom.stacks().size()), custom.rules());
         Set<Item> seen = new HashSet<>();
         StringJoiner layered = new StringJoiner(", ");
         for (ItemStack stack : custom.stacks()) {
@@ -119,8 +120,8 @@ public class CraftBridgeJeiPlugin implements IModPlugin {
         }
     }
 
-    /** One of each custom item, and the rules that tell them apart. */
-    private record Custom(List<ItemStack> stacks, ItemIdentity.Rules rules) {
+    /** One of each custom item, the first {@code listed} of them the catalog's, and the rules that tell them apart. */
+    private record Custom(List<ItemStack> stacks, int listed, ItemIdentity.Rules rules) {
     }
 
     /** What {@link #registerItemSubtypes} read for the JEI start in progress, until it is used. */
@@ -146,7 +147,7 @@ public class CraftBridgeJeiPlugin implements IModPlugin {
             LOGGER.info("CraftBridge: {} custom item(s) from the server's synced recipes that the stored"
                     + " catalog does not list yet", unique.size() - fromCatalog);
         }
-        return new Custom(List.copyOf(unique.values()), catalog.rules());
+        return new Custom(List.copyOf(unique.values()), fromCatalog, catalog.rules());
     }
 
     @Override

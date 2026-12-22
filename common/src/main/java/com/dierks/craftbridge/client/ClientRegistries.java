@@ -12,7 +12,8 @@ public final class ClientRegistries {
     }
 
     public static RegistryAccess current() {
-        ClientPacketListener connection = Minecraft.getInstance().getConnection();
+        Minecraft client = Minecraft.getInstance();
+        ClientPacketListener connection = client == null ? null : client.getConnection();
         return connection == null ? null : connection.registryAccess();
     }
 }

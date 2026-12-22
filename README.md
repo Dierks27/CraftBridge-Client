@@ -159,7 +159,8 @@ is in `common/`.
   plugins, and on joining it does that before the server has answered the hello, so before the
   catalog has arrived. The catalog is written to `config/craftbridge-client/<server>.catalog`
   as it arrives and read back whenever JEI loads its plugins. When a catalog arrives that lists
-  items JEI was not given, the mod restarts JEI a couple of seconds later (not while JEI's
+  items JEI was not given, or gives one another name, lore or model, or no longer lists one JEI
+  has, the mod restarts JEI a couple of seconds later (not while JEI's
   recipe screen is open) so they get their tiles without a rejoin. That restart uses JEI's
   internal `restartJei` hook, because JEI's API has none; on JEI 30 (Minecraft 26.2), which has
   no such hook, it runs JEI's own answer to a recipe update, a plain stop and start. If it ever
@@ -180,8 +181,10 @@ is in `common/`.
   on when joining. On a CraftBridge server (it answered the hello) it holds every update, and
   `RestartPlan` answers the burst from the client tick once it has been quiet for a second: one
   restart if a recipe sync brought other recipes than JEI read
-  (`SyncedRecipes.contentFingerprint`, by what the recipes display) or the catalog or the exact
-  recipes differ from what JEI loaded, none otherwise; never two for the same data, never two
+  (`SyncedRecipes.contentFingerprint`, by what the recipes display), if the server changed what
+  is in a tag (`TagContent`; a recipe only names its tags) or if the catalog or the exact
+  recipes differ from what JEI loaded, none otherwise; never two for data JEI did not load the
+  first time, never two
   within five seconds, never from inside a restart, and after ten seconds of updates that never
   pause it decides anyway. On any other server, or one whose hellos all went unanswered, the
   first update of a burst runs JEI's invoker at once, as without the mod, and only the updates

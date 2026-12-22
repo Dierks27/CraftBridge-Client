@@ -39,6 +39,9 @@ import java.util.OptionalInt;
  * does not, and a textured head is told by its texture and everything else on the stack, not by
  * its profile's id: a plugin that builds a head gives it a new random id every time.
  *
+ * <p>A recipe that takes a tag is told by the tag's name, not by what is in it: that is
+ * {@link TagContent}'s to notice.
+ *
  * <p>Only ever compared with another one worked out in the same game session.
  */
 public final class SyncedRecipes {
@@ -107,7 +110,7 @@ public final class SyncedRecipes {
     }
 
     /** A tag's content: a compound by its entries in any order, a textured profile without its id. */
-    private static int hash(Tag tag) {
+    static int hash(Tag tag) {
         if (tag instanceof CompoundTag compound) {
             return hash(compound, null);
         }

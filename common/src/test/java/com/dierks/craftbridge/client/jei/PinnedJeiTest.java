@@ -75,7 +75,7 @@ class PinnedJeiTest {
         ItemStack appleJuice = drink("apple_juice", "Apple Juice");
         ItemStack milkshake = drink("milkshake", "Milkshake");
         ItemIdentity.Rules rules = new ItemIdentity.Rules(List.of(), Set.of("minecraft:potion"));
-        CustomItems.registered(List.of(appleJuice, milkshake), rules);
+        CustomItems.registered(List.of(appleJuice, milkshake), List.of(), rules);
 
         SubtypeRegistration registration = new SubtypeRegistration();
         // JEI's own plugin loads first and claims the potion; this stands in for its potion rule,

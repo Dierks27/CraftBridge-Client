@@ -14,7 +14,8 @@ package com.dierks.craftbridge.client.jei;
  *       or a recipe set JEI already has, recipe updates that no recipe sync came with, and a
  *       recipe sync that brought the recipes JEI already read, are not a reason.</li>
  *   <li><b>Never twice for the same data.</b> If a restart did not make JEI load what it was
- *       for, the same data arriving again does not ask again.</li>
+ *       for, the same data arriving again does not ask again. Once JEI is seen to have loaded
+ *       it that is over: data JEI had, lost and is sent again is a reason like any other.</li>
  *   <li><b>Never from inside one.</b> While a restart is being carried out nothing is decided,
  *       and no recipe update is let through to JEI.</li>
  *   <li><b>Not put off for ever.</b> Arrivals that never pause get their decision anyway after
@@ -72,6 +73,12 @@ final class RestartPlan {
         Object newSyncedRecipes();
 
         /**
+         * What is in which tag now, as something to compare with {@code equals}, when it is not
+         * what JEI read when it last started; null when it is, or when that cannot be told.
+         */
+        Object newTags();
+
+        /**
          * The synced recipes the loader still holds while JEI has dropped them and shows the
          * client's built-in ones instead; null when JEI has them, or there are none to have.
          */
@@ -110,13 +117,15 @@ final class RestartPlan {
      *                 {@link Verdict#UNCHANGED}: it brought the recipes JEI already has.
      * @param catalog  a catalog arrived that JEI has not loaded
      * @param recipes  a set of exact recipes arrived that JEI has not loaded
+     * @param tags     the server changed what is in a tag, and JEI must read that again
      * @param giveBack the synced recipes JEI dropped, to be announced again before the restart;
      *                 null when it dropped none
      */
-    record Decision(Verdict verdict, int updates, boolean sync, boolean catalog, boolean recipes, Object giveBack) {
+    record Decision(Verdict verdict, int updates, boolean sync, boolean catalog, boolean recipes, boolean tags,
+                    Object giveBack) {
 
-        private static final Decision WAIT = new Decision(Verdict.WAIT, 0, false, false, false, null);
-        private static final Decision NOTHING = new Decision(Verdict.NOTHING, 0, false, false, false, null);
+        private static final Decision WAIT = new Decision(Verdict.WAIT, 0, false, false, false, false, null);
+        private static final Decision NOTHING = new Decision(Verdict.NOTHING, 0, false, false, false, false, null);
     }
 
     enum Want {
@@ -141,9 +150,11 @@ final class RestartPlan {
     private Object wantedCatalog;
     private Object wantedRecipes;
 
+    /** What JEI was restarted for; each until JEI is seen to have loaded it. */
     private Object triedCatalog;
     private Object triedRecipes;
     private Object triedSynced;
+    private Object triedTags;
     /** How often JEI has started; tells a restart of ours from one that came after it. */
     private long starts;
     /** The synced recipes last handed back to JEI, until it is seen to have kept them. */
@@ -195,6 +206,7 @@ final class RestartPlan {
         triedCatalog = null;
         triedRecipes = null;
         triedSynced = null;
+        triedTags = null;
         handedBack = null;
         notKept = null;
         quiet = -1;
@@ -202,11 +214,24 @@ final class RestartPlan {
     }
 
     /** JEI finished loading its plugins: it has just read everything there is to read. */
-    void jeiStarted() {
+    void jeiStarted(Jei jei) {
         jeiUp = true;
         starts++;
         held = 0;
         syncSinceStart = false;
+        // What it was restarted for and has now is no longer something it could not load.
+        if (triedCatalog != null && jei.hasCatalog(triedCatalog)) {
+            triedCatalog = null;
+        }
+        if (triedRecipes != null && jei.hasRecipes(triedRecipes)) {
+            triedRecipes = null;
+        }
+        if (triedSynced != null && jei.newSyncedRecipes() == null) {
+            triedSynced = null;
+        }
+        if (triedTags != null && jei.newTags() == null) {
+            triedTags = null;
+        }
         if (linked) {
             arm(UPDATE_QUIET_TICKS); // look once it is quiet: is everything the server sent in it?
         }
@@ -309,7 +334,7 @@ final class RestartPlan {
             if (jei.recipeScreenOpen() || now - restartedAt < RESTART_GAP_TICKS) {
                 return Decision.WAIT;
             }
-            Decision decision = new Decision(Verdict.PASS_ON, held, syncSinceStart, false, false, null);
+            Decision decision = new Decision(Verdict.PASS_ON, held, syncSinceStart, false, false, false, null);
             wantedCatalog = null; // JEI's stop and start reads whatever is there to read
             wantedRecipes = null;
             held = 0;
@@ -332,6 +357,9 @@ final class RestartPlan {
         boolean synced = held > 0 && syncSinceStart;
         Object newSynced = synced ? jei.newSyncedRecipes() : null;
         boolean sync = newSynced != null && !newSynced.equals(triedSynced);
+        // Other tag contents come with an update too, but on their own: no recipe need change.
+        Object newTags = held > 0 ? jei.newTags() : null;
+        boolean tags = newTags != null && !newTags.equals(triedTags);
         Object lost = linked ? jei.lostSyncedRecipes() : null;
         if (lost == null) {
             handedBack = null;
@@ -343,7 +371,7 @@ final class RestartPlan {
         }
         Object giveBack = lost != null && lost != notKept ? lost : null;
 
-        if (!catalog && !recipes && !sync && giveBack == null) {
+        if (!catalog && !recipes && !sync && !tags && giveBack == null) {
             int updates = held;
             held = 0;
             quiet = -1;
@@ -351,12 +379,12 @@ final class RestartPlan {
                 return Decision.NOTHING;
             }
             syncSinceStart = false; // looked at: it is not news for the next burst
-            return new Decision(Verdict.UNCHANGED, updates, synced && newSynced == null, false, false, null);
+            return new Decision(Verdict.UNCHANGED, updates, synced && newSynced == null, false, false, false, null);
         }
         if (jei.recipeScreenOpen() || now - restartedAt < RESTART_GAP_TICKS) {
             return Decision.WAIT; // asked again every tick until the time is right
         }
-        Decision decision = new Decision(Verdict.RESTART, held, sync, catalog, recipes, giveBack);
+        Decision decision = new Decision(Verdict.RESTART, held, sync, catalog, recipes, tags, giveBack);
         if (catalog) {
             triedCatalog = wantedCatalog;
         }
@@ -365,6 +393,9 @@ final class RestartPlan {
         }
         if (sync) {
             triedSynced = newSynced;
+        }
+        if (tags) {
+            triedTags = newTags;
         }
         if (giveBack != null) {
             handedBack = giveBack;

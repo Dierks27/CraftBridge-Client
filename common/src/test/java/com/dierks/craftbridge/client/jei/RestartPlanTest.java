@@ -33,10 +33,13 @@ class RestartPlanTest {
     private Object sentRecipes = "recipes 1";
     /** The synced recipes the loader holds: what the server last synced. */
     private Object sentSynced = "synced 1";
+    /** What is in which tag, as the server last said. */
+    private Object sentTags = "tags 1";
     /** What JEI read when it last started. */
     private Object loadedCatalog = "catalog 1";
     private Object loadedRecipes = "recipes 1";
     private Object loadedSynced = "synced 1";
+    private Object loadedTags = "tags 1";
     /** A stored set JEI cannot read: a restart for it loads nothing new. */
     private boolean unreadable;
     /** The synced recipes the loader holds and JEI has dropped, or null. */
@@ -72,6 +75,11 @@ class RestartPlanTest {
         }
 
         @Override
+        public Object newTags() {
+            return sentTags.equals(loadedTags) ? null : sentTags;
+        }
+
+        @Override
         public Object lostSyncedRecipes() {
             return lost;
         }
@@ -94,7 +102,7 @@ class RestartPlanTest {
 
     @BeforeEach
     void aCraftBridgeServerWithJeiUp() {
-        plan.jeiStarted();
+        plan.jeiStarted(jei);
         plan.serverAnswered();
         tick(A_LONG_TIME); // the look the hello asks for is over; nothing is pending
         assertEquals(0, restarts.size());
@@ -107,8 +115,9 @@ class RestartPlanTest {
             loadedCatalog = sentCatalog;
             loadedRecipes = sentRecipes;
             loadedSynced = sentSynced;
+            loadedTags = sentTags;
         }
-        plan.jeiStarted();
+        plan.jeiStarted(jei);
     }
 
     private void tick(int ticks) {
@@ -384,6 +393,94 @@ class RestartPlanTest {
         catalogArrives("catalog 3");
         tick(A_LONG_TIME);
         assertEquals(2, restarts.size(), "other data is a new reason");
+    }
+
+    @Test
+    void dataJeiLoadedAndThenLostToOtherDataIsAReasonAgainWhenItComesBack() {
+        // An item is added, taken away with a reload, and put back with another one: the first
+        // restart worked, so nothing says JEI cannot load it.
+        for (String now : List.of("2", "1", "2", "1", "2")) {
+            catalogArrives("catalog " + now);
+            tick(A_LONG_TIME);
+            assertEquals("catalog " + now, loadedCatalog);
+        }
+        assertEquals(5, restarts.size());
+        for (String now : List.of("2", "1", "2")) {
+            recipesArrive("recipes " + now);
+            tick(A_LONG_TIME);
+            assertEquals("recipes " + now, loadedRecipes);
+        }
+        assertEquals(8, restarts.size());
+        for (String now : List.of("2", "1", "2")) {
+            syncArrives("synced " + now);
+            recipeUpdate();
+            tick(A_LONG_TIME);
+            assertEquals("synced " + now, loadedSynced);
+        }
+        assertEquals(11, restarts.size());
+        for (String now : List.of("2", "1", "2")) {
+            sentTags = "tags " + now;
+            recipeUpdate();
+            tick(A_LONG_TIME);
+            assertEquals("tags " + now, loadedTags);
+        }
+        assertEquals(14, restarts.size());
+    }
+
+    @Test
+    void dataJeiFailedToLoadAndThenLoadedOnItsOwnIsAReasonAgainWhenItComesBack() {
+        unreadable = true;
+        catalogArrives("catalog 2");
+        recipesArrive("recipes 2");
+        tick(A_LONG_TIME);
+        assertEquals(1, restarts.size());
+        unreadable = false;
+        jeiReloads(); // a changed JEI setting restarts it, and now it reads them
+        assertEquals("catalog 2", loadedCatalog);
+        catalogArrives("catalog 1");
+        recipesArrive("recipes 1");
+        tick(A_LONG_TIME);
+        assertEquals(2, restarts.size());
+        catalogArrives("catalog 2");
+        recipesArrive("recipes 2");
+        tick(A_LONG_TIME);
+        assertEquals(3, restarts.size());
+        assertEquals("catalog 2", loadedCatalog);
+        assertEquals("recipes 2", loadedRecipes);
+    }
+
+    @Test
+    void aTagWithOtherItemsInItRestartsOnceWithOrWithoutASyncOfTheSameRecipes() {
+        sentTags = "tags 2"; // a data pack reload: the tags, then the recipe updates
+        for (int i = 0; i < 200; i++) {
+            recipeUpdate();
+        }
+        tick(A_LONG_TIME);
+        assertEquals(1, restarts.size(), "a server that does not sync again after a reload");
+        assertTrue(restarts.get(0).tags());
+        assertFalse(restarts.get(0).sync());
+
+        sentTags = "tags 3";
+        syncArrives("synced 1"); // the same recipes: they only name the tag
+        recipeUpdate();
+        tick(A_LONG_TIME);
+        assertEquals(2, restarts.size(), "a server that does");
+        assertTrue(restarts.get(1).tags());
+
+        recipeUpdate();
+        tick(A_LONG_TIME);
+        assertEquals(2, restarts.size(), "read once, not news again");
+    }
+
+    @Test
+    void tagsJeiCouldNotReadAreRestartedForOnceAndNotForEveryBurstAfter() {
+        unreadable = true;
+        sentTags = "tags 2";
+        for (int i = 0; i < 20; i++) {
+            recipeUpdate();
+            tick(A_LONG_TIME);
+        }
+        assertEquals(1, restarts.size());
     }
 
     @Test

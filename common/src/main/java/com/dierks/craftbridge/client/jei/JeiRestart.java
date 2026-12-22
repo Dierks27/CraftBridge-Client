@@ -1,17 +1,20 @@
 package com.dierks.craftbridge.client.jei;
 
 import com.dierks.craftbridge.client.CatalogCache;
+import com.dierks.craftbridge.client.ClientRegistries;
+import com.dierks.craftbridge.client.TagContent;
 import com.dierks.craftbridge.link.ItemIdentity;
 import com.mojang.logging.LogUtils;
 import mezz.jei.api.runtime.IRecipesGui;
 import net.minecraft.client.Minecraft;
+import net.minecraft.core.RegistryAccess;
 import org.slf4j.Logger;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
-import java.util.HashSet;
+import java.util.Map;
 import java.util.OptionalInt;
-import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * The one place that restarts JEI, and that decides whether JEI restarts at all while a
@@ -19,9 +22,10 @@ import java.util.Set;
  *
  * <p><b>Why JEI is restarted.</b> JEI reads the catalog and the recipes only when it loads its
  * plugins, and on joining that happens before the hello brings them. So when the server sends
- * something JEI was not given (a catalog with custom items it has no tile for, or with other
- * rules for telling them apart, or a set of recipes that differs from the one it loaded) JEI is
- * restarted and they show in this session rather than after a rejoin.
+ * something JEI was not given (a catalog with custom items it has no tile for or that look
+ * different now, without some it has a tile for, or with other rules for telling them apart, or
+ * a set of recipes that differs from the one it loaded) JEI is restarted and they show in this
+ * session rather than after a rejoin.
  *
  * <p><b>Why JEI is kept from restarting.</b> JEI on Fabric stops and starts itself, inside the
  * packet handler, for every recipe update the server sends, and a Paper server sends one to
@@ -33,11 +37,11 @@ import java.util.Set;
  * here whether to hold an update back ({@link #holdRecipeUpdate}), and this class answers what
  * was held once the burst is over. On a CraftBridge server (it answered the hello) every update
  * is held, and the answer is one restart if a recipe sync brought other recipes than JEI read
- * or the catalog or recipes changed, and none otherwise. Because JEI's own handler then never
- * runs for an update that had no sync, JEI never drops the synced recipes. If it dropped them
- * all the same (with nothing holding the updates), they are handed back to it and it is
- * restarted once. On any other server, and on one that never answers the hello, the first
- * update of a burst goes to JEI at once, exactly as without the mod, and only the ones that
+ * or the catalog, the recipes or what is in a tag changed, and none otherwise. Because JEI's
+ * own handler then never runs for an update that had no sync, JEI never drops the synced
+ * recipes. If it dropped them all the same (with nothing holding the updates), they are handed
+ * back to it and it is restarted once. On any other server, and on one that never answers the
+ * hello, the first update of a burst goes to JEI at once, exactly as without the mod, and only the ones that
  * follow within a second are held and answered with one run of JEI's own handler: two restarts
  * for a storm where there were two hundred, and nothing changed for a server that sends one
  * update at a time. While the hello is still out, an update no recipe sync came with waits for
@@ -85,8 +89,8 @@ public final class JeiRestart {
         OptionalInt contentOf(Object heldSyncedRecipes);
     }
 
-    /** The custom items and rules of a catalog. */
-    private record CatalogWant(Set<CustomItems.Key> items, ItemIdentity.Rules rules) {
+    /** The custom items of a catalog, each with how it looks, and its rules. */
+    private record CatalogWant(Map<CustomItems.Key, Integer> looks, ItemIdentity.Rules rules) {
     }
 
     /** A set of exact recipes: the same set whenever it shows the same, whatever its bytes. */
@@ -107,6 +111,10 @@ public final class JeiRestart {
     private record SyncedWant(int content) {
     }
 
+    /** What is in which tag. */
+    private record TagsWant(int content) {
+    }
+
     private static final RestartPlan PLAN = new RestartPlan();
 
     private static final RestartPlan.Jei JEI = new RestartPlan.Jei() {
@@ -114,7 +122,7 @@ public final class JeiRestart {
         @Override
         public boolean hasCatalog(Object catalog) {
             CatalogWant want = (CatalogWant) catalog;
-            return CustomItems.registered().containsAll(want.items()) && CustomItems.rules().equals(want.rules());
+            return CustomItems.matches(want.looks(), want.rules());
         }
 
         @Override
@@ -131,6 +139,14 @@ public final class JeiRestart {
                 return new Object(); // cannot be told: as if new, which is one restart for the burst
             }
             return held.getAsInt() == loadedSynced.getAsInt() ? null : new SyncedWant(held.getAsInt());
+        }
+
+        @Override
+        public Object newTags() {
+            OptionalInt now = tagsNow();
+            // Unknown is no reason here: it would be one for every burst, storms included.
+            return now.isEmpty() || loadedTags.isEmpty() || now.getAsInt() == loadedTags.getAsInt() ? null
+                    : new TagsWant(now.getAsInt());
         }
 
         @Override
@@ -189,6 +205,10 @@ public final class JeiRestart {
      * server synced none, or JEI was on the client's built-in ones); empty when that is unknown.
      */
     private static OptionalInt loadedSynced = OptionalInt.empty();
+    /** What was in which tag when JEI last started ({@link TagContent}); empty when unknown. */
+    private static OptionalInt loadedTags = OptionalInt.empty();
+    /** Where the tags are read from; the tests, which have no connection, set their own. */
+    static Supplier<RegistryAccess> registries = ClientRegistries::current;
 
     private JeiRestart() {
     }
@@ -232,19 +252,24 @@ public final class JeiRestart {
         PLAN.serverAnswered();
     }
 
-    /** A catalog arrived. If it lists anything JEI was not given, restart JEI shortly. */
+    /** A catalog arrived. If JEI's list is not what it would make it, restart JEI shortly. */
     public static void catalogArrived(CatalogCache.Catalog catalog) {
-        Set<CustomItems.Key> keys = CustomItems.keysOf(catalog.stacks(), catalog.rules());
-        CatalogWant want = new CatalogWant(Set.copyOf(keys), catalog.rules());
-        Set<CustomItems.Key> missing = new HashSet<>(keys);
-        missing.removeAll(CustomItems.registered());
+        Map<CustomItems.Key, Integer> looks = CustomItems.looksOf(catalog.stacks(), catalog.rules());
+        CatalogWant want = new CatalogWant(Map.copyOf(looks), catalog.rules());
+        Map<CustomItems.Key, Integer> have = CustomItems.registered();
+        long missing = looks.keySet().stream().filter(key -> !have.containsKey(key)).count();
+        long changed = looks.entrySet().stream()
+                .filter(item -> have.containsKey(item.getKey()) && !have.get(item.getKey()).equals(item.getValue()))
+                .count();
+        long gone = CustomItems.listed().stream().filter(key -> !looks.containsKey(key)).count();
         boolean otherRules = !catalog.rules().equals(CustomItems.rules());
         switch (PLAN.wantCatalog(want, JEI.hasCatalog(want))) {
-            case WANTED -> LOGGER.info("CraftBridge: the catalog lists {} custom item(s) JEI does not have yet{};"
-                            + " restarting JEI shortly", missing.size(),
-                    otherRules ? " and tells them apart differently" : "");
-            case TRIED -> LOGGER.info("CraftBridge: JEI was restarted for this catalog and still lacks {} of its"
-                    + " custom item(s); not restarting it again for the same catalog", missing.size());
+            case WANTED -> LOGGER.info("CraftBridge: the catalog lists {} custom item(s) JEI does not have yet, {} that"
+                            + " look different now and {} fewer of the ones it has{}; restarting JEI shortly",
+                    missing, changed, gone, otherRules ? " and tells them apart differently" : "");
+            case TRIED -> LOGGER.info("CraftBridge: JEI was restarted for this catalog and did not load it"
+                    + " ({} custom item(s) missing, {} with another look); not restarting it again for the same"
+                    + " catalog", missing, changed);
             case LOADED -> {
             }
         }
@@ -295,7 +320,8 @@ public final class JeiRestart {
             }
         }
         loadedSynced = read;
-        PLAN.jeiStarted();
+        loadedTags = tagsNow();
+        PLAN.jeiStarted(JEI);
     }
 
     /**
@@ -306,7 +332,17 @@ public final class JeiRestart {
      */
     static void jeiStarted(boolean readSynced) {
         loadedSynced = readSynced ? heldContent() : OptionalInt.of(0);
-        PLAN.jeiStarted();
+        loadedTags = tagsNow();
+        PLAN.jeiStarted(JEI);
+    }
+
+    /** What is in which tag now, or empty when that cannot be told. */
+    private static OptionalInt tagsNow() {
+        try {
+            return TagContent.fingerprint(registries.get());
+        } catch (Throwable e) {
+            return OptionalInt.empty();
+        }
     }
 
     /** What the synced recipes the loader holds now show: 0 for none, empty for unknown. */
@@ -449,13 +485,16 @@ public final class JeiRestart {
     private static String describe(RestartPlan.Decision why) {
         StringBuilder reasons = new StringBuilder();
         if (why.catalog()) {
-            reasons.append("new custom items");
+            reasons.append("new or changed custom items");
         }
         if (why.recipes()) {
             reasons.append(reasons.isEmpty() ? "" : ", ").append("new exact recipes");
         }
         if (why.sync()) {
             reasons.append(reasons.isEmpty() ? "" : ", ").append("newly synced recipes");
+        }
+        if (why.tags()) {
+            reasons.append(reasons.isEmpty() ? "" : ", ").append("changed item tags");
         }
         if (why.giveBack() != null) {
             reasons.append(reasons.isEmpty() ? "" : ", ").append("the synced recipes JEI had dropped");

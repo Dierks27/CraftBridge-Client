@@ -42,6 +42,14 @@ Works with every CraftBridge the mod worked with before; nothing in the link cha
   dropped them all the same (the gate could not be installed for a while, or the hello was
   answered only after it had been given up on), the mod hands JEI the synced recipes Fabric API
   still holds and restarts it once.
+* **A changed item tag shows after a reload.** Recipes only name a tag, so a data pack edit that
+  puts another item in one leaves the recipes as they were. The mod compares what is in the
+  item, block and fluid tags as well, and restarts JEI once when a recipe update comes after a
+  change to them (`/minecraft:reload`).
+* **JEI kept the old tile of a custom item whose name, lore or model changed**, and the tile of
+  one the server had taken away, when nothing else had changed with it. A catalog now counts as
+  the one JEI has only when every item in it looks the same and none is gone. A head's random
+  profile id and a plugin's own data on an item do not count: nobody sees them.
 * **JEI restarted for recipes that had not changed.** Recipe sets were compared by their bytes. A
   textured head (a mailbox, a Personal Computer) gets a new random profile id every time its
   plugin builds it, and a server lists its recipes in whatever order its map has them, so after a
@@ -49,6 +57,7 @@ Works with every CraftBridge the mod worked with before; nothing in the link cha
   a head by its texture and everything else on the stack, in any order.
 * **A restart that did not help is not repeated.** If JEI was restarted for a catalog or a set of
   recipes and still does not have it, the same data arriving again no longer restarts it again.
+  Data JEI did load, that was replaced and later comes back, is loaded again.
   Two restarts by the mod are at least five seconds apart.
 * **On Minecraft 26.2 the mod's own JEI restart never worked.** It called `restartJei`, which JEI
   30 does not have, so a new custom item waited for a rejoin there (the log said "could not

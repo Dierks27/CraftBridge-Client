@@ -1,12 +1,22 @@
 package com.dierks.craftbridge.client.jei;
 
+import com.dierks.craftbridge.client.CatalogCache;
+import com.dierks.craftbridge.client.ClientRegistries;
 import com.dierks.craftbridge.client.TestGame;
+import com.dierks.craftbridge.link.ItemIdentity;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.component.ItemLore;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Method;
+import java.util.List;
 import java.util.OptionalInt;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -106,6 +116,8 @@ class JeiRestartTest {
         JeiRestart.forget();
         JeiRestart.jeiStopped();
         JeiRestart.setLoader(null);
+        JeiRestart.registries = ClientRegistries::current;
+        CustomItems.registered(List.of(), List.of(), ItemIdentity.Rules.LEGACY);
     }
 
     private static void tick(int ticks) {
@@ -230,6 +242,80 @@ class JeiRestartTest {
             tick(A_LONG_TIME);
         }
         assertEquals(1, restarts());
+    }
+
+    /** A custom item as a catalog lists it: known by its name, with one line of lore. */
+    private static ItemStack custom(String name, String lore) {
+        ItemStack stack = new ItemStack(Items.WHEAT_SEEDS);
+        stack.set(DataComponents.CUSTOM_NAME, Component.literal(name));
+        stack.set(DataComponents.LORE, new ItemLore(List.of(Component.literal(lore))));
+        return stack;
+    }
+
+    /** The server sends a catalog of these; if JEI is restarted for it, it reads it. */
+    private int catalogArrives(ItemStack... items) {
+        int before = restarts();
+        JeiRestart.catalogArrived(new CatalogCache.Catalog(List.of(items), ItemIdentity.Rules.LEGACY));
+        tick(A_LONG_TIME);
+        if (restarts() > before) {
+            CustomItems.registered(List.of(items), List.of(), ItemIdentity.Rules.LEGACY);
+            JeiRestart.jeiStarted(false);
+            tick(A_LONG_TIME);
+        }
+        return restarts() - before;
+    }
+
+    @Test
+    void aCatalogRestartsJeiForANewLookOfAnItemItHasAndForOneThatIsGone() {
+        ItemStack carrot = custom("Carrot Seeds", "Plant them");
+        ItemStack onion = custom("Onion Seeds", "Plant them");
+        assertEquals(1, catalogArrives(carrot, onion), "new items");
+        assertEquals(0, catalogArrives(onion.copy(), carrot.copy()), "the same ones in another order");
+
+        ItemStack reworded = custom("Onion Seeds", "Plant them in spring");
+        assertEquals(CustomItems.keyOf(onion), CustomItems.keyOf(reworded), "the same item to JEI");
+        assertEquals(1, catalogArrives(carrot, reworded), "whose tile would go on showing the old lore");
+        assertEquals(0, catalogArrives(carrot, reworded));
+
+        assertEquals(1, catalogArrives(carrot), "an item the server took away must not keep its tile");
+        assertEquals(1, catalogArrives(carrot, reworded), "and gets it back when it returns");
+    }
+
+    @Test
+    void anItemJeiAlreadyHasFromASyncedRecipeIsNotRestartedForWhenTheCatalogListsItToo() {
+        ItemStack carrot = custom("Carrot Seeds", "Plant them");
+        ItemStack saved = custom("Saved Mid-Session", "By an admin");
+        CustomItems.registered(List.of(carrot), List.of(saved), ItemIdentity.Rules.LEGACY);
+        assertEquals(0, catalogArrives(carrot), "not the catalog's: its absence there says nothing");
+        assertEquals(0, catalogArrives(carrot, saved));
+        assertEquals(1, catalogArrives(carrot, custom("Saved Mid-Session", "Another look")));
+    }
+
+    @Test
+    void aTagThatGainedAnItemRestartsJeiOnceThoughTheRecipesAreTheSame() {
+        JeiRestart.registries = TestGame::registries;
+        List<Item> before = TestGame.planks(List.of(Items.OAK_PLANKS));
+        try {
+            loader.synced(7);
+            JeiRestart.jeiStarted(true);
+            tick(A_LONG_TIME);
+            assertTrue(JeiRestart.holdRecipeUpdate());
+            tick(A_LONG_TIME);
+            assertEquals(0, restarts());
+
+            TestGame.planks(List.of(Items.OAK_PLANKS, Items.STONE)); // /minecraft:reload with an edited pack
+            loader.synced(7);
+            assertTrue(JeiRestart.holdRecipeUpdate());
+            tick(A_LONG_TIME);
+            assertEquals(1, restarts());
+            JeiRestart.jeiStarted(true);
+            tick(A_LONG_TIME);
+            assertTrue(JeiRestart.holdRecipeUpdate());
+            tick(A_LONG_TIME);
+            assertEquals(1, restarts());
+        } finally {
+            TestGame.planks(before);
+        }
     }
 
     @Test
