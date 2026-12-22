@@ -14,8 +14,13 @@ final class DressSkirtFabric {
     /** Register it, or switch it off when this Fabric API lacks something it needs. */
     static void register() {
         try {
-            LevelExtractionEvents.END_EXTRACTION.register(context ->
-                    DressSkirt.makeRoom(context.levelState().entityRenderStates));
+            LevelExtractionEvents.END_EXTRACTION.register(context -> {
+                try {
+                    DressSkirt.makeRoom(context.levelState().entityRenderStates);
+                } catch (Exception | LinkageError e) {
+                    DressSkirt.SWITCH.fail("making room for them", e);
+                }
+            });
             LivingEntityRenderLayerRegistrationCallback.EVENT.register((type, renderer, layers, context) -> {
                 // Players and mannequins, whichever type Fabric API calls them by.
                 if (!(renderer instanceof AvatarRenderer<?>)) {

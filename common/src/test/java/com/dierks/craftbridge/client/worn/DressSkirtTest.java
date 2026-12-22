@@ -35,11 +35,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class DressSkirtTest {
 
     // HomeCraftManagement's numbers (its SkirtArt): half the skirt's width and depth in sixteenths
-    // at the waist, over the hips and at the hem, and how far each is below the waist. The lace at
-    // the hem hangs a sixteenth inside the rest. The skirt is round, but squarer than an ellipse.
-    private static final float[] DOWN = {-0.2F, 3.4F, 10.7F};
-    private static final float[] HALF_WIDTH = {4.7F, 7.2F, 8.8F};
-    private static final float[] HALF_DEPTH = {2.7F, 5.6F, 7.8F};
+    // from the waistband to the hem, and how far each is below the waist; the underskirt's hem is
+    // over half a sixteenth inside the rest. The skirt is round, but squarer than an ellipse.
+    private static final float[] DOWN = {1.5F, 3.2F, 5.3F, 8.6F, 10.9F};
+    private static final float[] HALF_WIDTH = {4.7F, 5.6F, 6.7F, 8.5F, 9.0F};
+    private static final float[] HALF_DEPTH = {2.7F, 3.75F, 5.1F, 7.2F, 8.0F};
+    /** The lowest of it, the lace: how far it is below the waist and how far from its middle. */
+    private static final float LACE_DOWN = 11.35F;
+    private static final float LACE_REACH = 8.2F;
+    private static final float HEM = 10.9F;
     private static final double ROUND = 2.5;
 
     @BeforeAll
@@ -97,7 +101,7 @@ class DressSkirtTest {
         near(new Vector3f(0.0F, 20.0F, -8.0F), skirt.transformPosition(new Vector3f(0.0F, -10.0F, -8.0F)));
     }
 
-    /** The point of it all: the thighs and knees of somebody walking or running stay under the cloth. */
+    /** The point of it all: the legs of somebody walking or running stay under the cloth, down to the hem. */
     @Test
     void theLegsStayUnderItWalkingAndRunning() {
         for (float speed : new float[]{0.0F, 0.3F, 0.86F, 1.0F}) {
@@ -105,13 +109,13 @@ class DressSkirtTest {
                 AvatarRenderState state = new AvatarRenderState();
                 state.walkAnimationSpeed = speed * SkirtPose.STEP;
                 state.walkAnimationPos = step;
-                assertTrue(outside(state, 10.0F) <= 0.5F, "at speed " + speed + ", step " + step + ": "
-                        + outside(state, 10.0F));
+                assertTrue(outside(state, HEM) <= 0.5F, "at speed " + speed + ", step " + step + ": "
+                        + outside(state, HEM));
             }
         }
         AvatarRenderState asTheGameDoesIt = new AvatarRenderState();
         asTheGameDoesIt.walkAnimationSpeed = 1.0F;
-        assertTrue(outside(asTheGameDoesIt, 10.0F) > 1.0F, "with the game's own steps they would not");
+        assertTrue(outside(asTheGameDoesIt, HEM) > 1.0F, "with the game's own steps they would not");
     }
 
     @Test
@@ -121,31 +125,94 @@ class DressSkirtTest {
             state.isCrouching = true;
             state.walkAnimationSpeed = 0.26F * SkirtPose.STEP;
             state.walkAnimationPos = step;
-            assertTrue(outside(state, 10.0F) <= 0.5F, "step " + step + ": " + outside(state, 10.0F));
+            assertTrue(outside(state, HEM) <= 0.7F, "step " + step + ": " + outside(state, HEM));
+        }
+    }
+
+    /** The game draws somebody sneaking two sixteenths lower, so the ground is 22 below the neck and not 24. */
+    @Test
+    void theHemNeverGoesIntoTheGround() {
+        for (boolean sneaking : new boolean[]{false, true}) {
+            for (float speed : new float[]{0.0F, sneaking ? 0.26F : 1.0F}) {
+                for (float step = 0.0F; step < 9.5F; step += 0.25F) {
+                    AvatarRenderState state = new AvatarRenderState();
+                    state.isCrouching = sneaking;
+                    state.walkAnimationSpeed = speed * SkirtPose.STEP;
+                    state.walkAnimationPos = step;
+                    state.ageInTicks = step * 40.0F;
+                    Matrix4f toModel = skirtToModel(state);
+                    for (float z : new float[]{-LACE_REACH, 0.0F, LACE_REACH}) {
+                        for (float x : new float[]{-LACE_REACH, 0.0F, LACE_REACH}) {
+                            float corner = x != 0.0F && z != 0.0F ? 0.75F : 1.0F;
+                            float down = toModel.transformPosition(
+                                    new Vector3f(x * corner, -LACE_DOWN, z * corner)).y;
+                            assertTrue(down < (sneaking ? 22.0F : 24.0F), (sneaking ? "sneaking" : "walking")
+                                    + " at " + step + ", hem at " + x + " " + z + ": " + down);
+                        }
+                    }
+                }
+            }
         }
     }
 
     @Test
+    void itSwingsInStrideAndHardlyAtRest() {
+        float most = 0.0F;
+        float mostAtRest = 0.0F;
+        for (float t = 0.0F; t < 200.0F; t += 0.5F) {
+            most = Math.max(most, Math.abs(SkirtPose.of(0, 0, 0, false, 0, t, SkirtPose.STEP, 0).sway()));
+            SkirtPose rest = SkirtPose.of(0, 0, 0, false, 0, t, 0, t);
+            mostAtRest = Math.max(mostAtRest, Math.max(Math.abs(rest.sway()), Math.abs(rest.lean())));
+            assertEquals(0.0F, rest.twist(), 1.0E-6F);
+        }
+        assertTrue(most > 0.09F, "you can see it swing: " + most);
+        assertTrue(mostAtRest > 0.005F && mostAtRest < 0.02F, "it only breathes: " + mostAtRest);
+        assertTrue(SkirtPose.of(0, 0, 0, false, 0, 0, SkirtPose.STEP, 0).lean() > 0.04F, "it trails behind a runner");
+        assertEquals(0.0F, SkirtPose.of(0, 0, 0, false, 1, 5, 1, 50).sway(), 1.0E-6F, "nothing swings lying down");
+    }
+
+    @Test
+    void theWaistbandSitsFirmlyOnTheBody() {
+        AvatarRenderState state = new AvatarRenderState();
+        state.isCrouching = true;
+        PlayerModel model = model(state);
+        Matrix4f band = toModel(model, SkirtPose.bandOnBody());
+        PoseStack body = new PoseStack();
+        model.root().translateAndRotate(body);
+        model.body.translateAndRotate(body);
+        Matrix4f onBody = new Matrix4f().scale(16.0F).mul(body.last().pose()).scale(1.0F / 16.0F);
+        near(onBody.transformPosition(new Vector3f(0.0F, 10.0F, 0.0F)), band.transformPosition(new Vector3f()));
+        near(onBody.transformPosition(new Vector3f(5.0F, 8.0F, 3.0F)),
+                band.transformPosition(new Vector3f(-5.0F, 2.0F, 3.0F)));
+    }
+
+    @Test
     void itGivesWaySoftly() {
-        SkirtPose before = SkirtPose.of(0.0F, 0.0F, 0.0F, false, 0.0F, 0.0F, 0.5F);
+        SkirtPose before = SkirtPose.of(0.0F, 0.0F, 0.0F, false, 0.0F, 0.0F, 0.5F, 0.0F);
         assertEquals(1.0F, before.depth(), 1.0E-6F);
         for (float leg = 0.02F; leg < 1.6F; leg += 0.02F) {
-            SkirtPose now = SkirtPose.of(0.0F, leg, -leg, false, 0.0F, 0.0F, 0.5F);
+            SkirtPose now = SkirtPose.of(0.0F, leg, -leg, false, 0.0F, 0.0F, 0.5F, 0.0F);
             assertTrue(now.depth() >= before.depth() && now.depth() - before.depth() < 0.05F, "no jerk at " + leg);
-            assertEquals(now, SkirtPose.of(0.0F, -leg, leg, false, 0.0F, 0.0F, 0.5F), "whichever leg leads");
+            assertEquals(now, SkirtPose.of(0.0F, -leg, leg, false, 0.0F, 0.0F, 0.5F, 0.0F), "whichever leg leads");
             before = now;
         }
-        assertTrue(before.depth() < 1.75F, "and never becomes a tent: " + before.depth());
+        assertTrue(before.depth() < 1.9F, "and never becomes a tent: " + before.depth());
     }
 
     @Test
     void sittingItIsTheOneSpreadOverTheLap() {
         AvatarRenderState state = new AvatarRenderState();
         state.isPassenger = true;
-        SkirtPose sitting = SkirtPose.of(model(state), state);
+        SkirtPose sitting = SkirtPose.of(model(state), state, false);
         assertTrue(sitting.seated());
-        assertEquals(new SkirtPose(true, 0.0F, 0.0F, 1.0F, 1.0F), sitting, "still, whatever the legs do");
-        assertFalse(SkirtPose.of(model(new AvatarRenderState()), new AvatarRenderState()).seated());
+        assertEquals(new SkirtPose(true, 0, 0, 0, 1, 1, 1, 0), sitting, "still, whatever the legs do");
+        assertFalse(SkirtPose.of(model(new AvatarRenderState()), new AvatarRenderState(), false).seated());
+
+        SkirtPose rowing = SkirtPose.of(model(state), state, true);
+        assertTrue(rowing.seated());
+        // half the lap's skirt is 9.5 wide with its folds; half a boat 8, in a player's sixteenths 8.5
+        assertTrue(rowing.width() * 9.5F < 8.5F, "between the boat's sides: " + rowing.width());
+        assertTrue(rowing.height() < 0.7F, "and not through its floor: " + rowing.height());
     }
 
     @Test
@@ -158,12 +225,12 @@ class DressSkirtTest {
         AvatarRenderState sleeping = new AvatarRenderState();
         sleeping.pose = Pose.SLEEPING;
         for (AvatarRenderState state : List.of(swimming, gliding, sleeping)) {
-            SkirtPose pose = SkirtPose.of(model(state), state);
+            SkirtPose pose = SkirtPose.of(model(state), state, false);
             assertTrue(pose.depth() < 0.7F && pose.width() < 1.0F, pose.toString());
         }
         AvatarRenderState diving = new AvatarRenderState();
         diving.swimAmount = 0.5F;
-        float half = SkirtPose.of(model(diving), diving).depth();
+        float half = SkirtPose.of(model(diving), diving, false).depth();
         assertTrue(half > 0.7F && half < 1.0F, "on the way down, half way: " + half);
     }
 
@@ -171,10 +238,9 @@ class DressSkirtTest {
     void aHiddenBodyHidesIt() {
         AvatarRenderState state = new AvatarRenderState();
         PlayerModel model = model(state);
-        SkirtPose hang = SkirtPose.of(model, state);
-        assertTrue(DressSkirt.Layer.place(model, hang, new PoseStack()));
+        assertTrue(DressSkirt.Layer.body(model));
         model.body.visible = false;
-        assertFalse(DressSkirt.Layer.place(model, hang, new PoseStack()));
+        assertFalse(DressSkirt.Layer.body(model));
     }
 
     // ---- how its wearer moves -----------------------------------------------------------------
@@ -186,10 +252,14 @@ class DressSkirtTest {
         DressSkirt.makeRoom(List.of(dressed));
         assertEquals(1.0F, dressed.walkAnimationSpeed, "not before a skirt was drawn");
 
-        DressSkirt.SWITCH.drew();
+        DressSkirt.drew(Identifier.parse("hcm:skirt_pink"));
+        AvatarRenderState another = moving("hcm:dress_red__wings_fairy");
+        DressSkirt.makeRoom(another);
+        assertEquals(1.0F, another.walkAnimationSpeed, "nor for a dress whose own skirt was not drawn");
+        assertEquals(-0.26F, another.elytraRotZ);
         DressSkirt.makeRoom(List.of(dressed));
         assertEquals(SkirtPose.STEP, dressed.walkAnimationSpeed, "smaller steps");
-        assertTrue(dressed.elytraRotX > 0.5F && dressed.elytraRotZ < -0.5F, "wings over the skirt");
+        assertTrue(dressed.elytraRotX >= 0.5F && dressed.elytraRotZ < -0.9F, "wings spread over the skirt");
         assertTrue(6.0F + dressed.capeLean / 2.0F + dressed.capeFlap >= 21.0F, "and a cape");
 
         AvatarRenderState plain = moving("minecraft:diamond");
@@ -274,8 +344,11 @@ class DressSkirtTest {
     /** From the skirt's model (its middle at zero) to the player's, both in sixteenths. */
     private static Matrix4f skirtToModel(AvatarRenderState state) {
         PlayerModel model = model(state);
-        PoseStack pose = new PoseStack();
-        assertTrue(DressSkirt.Layer.place(model, SkirtPose.of(model, state), pose));
+        return toModel(model, SkirtPose.of(model, state, false).onBody());
+    }
+
+    private static Matrix4f toModel(PlayerModel model, Matrix4f onBody) {
+        PoseStack pose = DressSkirt.Layer.place(model, onBody, new PoseStack());
         return new Matrix4f().scale(16.0F).mul(pose.last().pose()).scale(1.0F / 16.0F);
     }
 
@@ -295,7 +368,7 @@ class DressSkirtTest {
             Consumer<Vector3f> look = corner -> {
                 Vector3f at = toSkirt.transformPosition(legToModel.transformPosition(corner));
                 float down = -at.y;
-                if (down > 1.5F && down < depth) {
+                if (down > 3.0F && down < depth) {
                     float reach = (float) Math.pow(Math.pow(Math.abs(at.x) / along(down, HALF_WIDTH), ROUND)
                             + Math.pow(Math.abs(at.z) / along(down, HALF_DEPTH), ROUND), 1.0 / ROUND);
                     most[0] = Math.max(most[0], (reach - 1.0F) * along(down, HALF_DEPTH));

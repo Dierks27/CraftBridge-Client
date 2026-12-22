@@ -2,8 +2,8 @@ package com.dierks.craftbridge.client.worn;
 
 import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.model.geom.ModelPart;
 import net.minecraft.client.model.player.PlayerModel;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.entity.LivingEntityRenderer;
 import net.minecraft.client.renderer.entity.RenderLayerParent;
@@ -15,14 +15,19 @@ import net.minecraft.client.renderer.item.ItemStackRenderState;
 import net.minecraft.client.resources.model.ModelManager;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.resources.Identifier;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.vehicle.boat.AbstractBoat;
 import net.minecraft.world.item.ItemDisplayContext;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.equipment.Equippable;
+import org.joml.Matrix4f;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * HomeCraftManagement's princess dresses, with a real skirt. The server can only paint a dress on
@@ -31,8 +36,8 @@ import java.util.Map;
  *
  * <p><b>Which skirt.</b> A dress is worn armour with the equipment asset {@code hcm:dress_<name>},
  * or {@code hcm:dress_<name>__<wings>} for one worn with wings; its skirt is the pack's item model
- * {@code hcm:skirt_<name>}, and {@code hcm:skirt_<name>_seated} on somebody sitting. The chest is
- * looked at first, then the legs, so real leggings under a dress show below its skirt, and a real
+ * {@code hcm:skirt_<name>}, or {@code hcm:skirt_<name>_seated} on somebody sitting, with the
+ * waistband {@code hcm:skirt_<name>_waist} where the pack has one. The chest is looked at first, then the legs, so real leggings under a dress show below its skirt, and a real
  * chestplate over one keeps the skirt. A pack without skirts, or without one for this dress, draws
  * nothing.
  *
@@ -50,12 +55,19 @@ public final class DressSkirt {
     private static final String SKIRT = "skirt_";
     private static final String WITH_WINGS = "__";
     private static final String SEATED = "_seated";
+    private static final String BAND = "_waist";
 
     /** How far from the back a pair of wings stands over a skirt, and how far it is spread (radians). */
-    private static final float WINGS_OUT = 0.55F;
-    private static final float WINGS_SPREAD = -0.55F;
+    private static final float WINGS_OUT = 0.5F;
+    private static final float WINGS_SPREAD = -1.0F;
     /** The least a player's own cape hangs away from the back over a skirt (degrees, over the game's 6). */
     private static final float CAPE_OUT = 16.0F;
+
+    /**
+     * The skirts drawn since the renderers were last made. Only for these is room made: a dress
+     * whose skirt is not in the pack is worn as the game draws it.
+     */
+    private static final Set<Identifier> DRAWN = new HashSet<>();
 
     private DressSkirt() {
     }
@@ -99,7 +111,7 @@ public final class DressSkirt {
      * every picture, before anything of it is drawn.
      */
     public static void makeRoom(List<EntityRenderState> picture) {
-        if (!SWITCH.replacesDisplays()) {
+        if (!SWITCH.isOn() || DRAWN.isEmpty()) {
             return;
         }
         for (EntityRenderState drawn : picture) {
@@ -110,20 +122,22 @@ public final class DressSkirt {
     }
 
     /**
-     * Let {@code state} move as somebody in a skirt does, as long as skirts are being drawn: in
-     * smaller steps, with wings held over the skirt instead of through it, and a cape as well.
+     * Let {@code state} move as somebody in a skirt does, as long as its skirt is being drawn: in
+     * smaller steps, with the Wardrobe's wings spread over the skirt instead of hanging through it
+     * and hiding it, and a cape held out as well.
      * Only this picture of the player changes, never the player.
      */
     public static void makeRoom(AvatarRenderState state) {
-        if (!SWITCH.replacesDisplays() || state.isInvisible) {
+        if (!SWITCH.isOn() || DRAWN.isEmpty() || state.isInvisible) {
             return;
         }
         try {
-            if (skirt(state.chestEquipment, state.legsEquipment) == null) {
+            Identifier skirt = skirt(state.chestEquipment, state.legsEquipment);
+            if (skirt == null || !DRAWN.contains(skirt)) {
                 return;
             }
             state.walkAnimationSpeed *= SkirtPose.STEP;
-            if (state.isPassenger || state.isFallFlying || state.swimAmount > 0.0F) {
+            if (state.isFallFlying || state.swimAmount > 0.0F) {
                 return;
             }
             if (hasWings(state.chestEquipment)) {
@@ -136,6 +150,12 @@ public final class DressSkirt {
         }
     }
 
+    /** {@code skirt} was drawn with the renderers and the resource pack as they are now. */
+    static void drew(Identifier skirt) {
+        DRAWN.add(skirt);
+        SWITCH.drew();
+    }
+
     // ---- drawing it ---------------------------------------------------------------------------
 
     /** The layer for a renderer of players or mannequins; call it each time the renderers are made. */
@@ -143,6 +163,7 @@ public final class DressSkirt {
     public static RenderLayer<AvatarRenderState, PlayerModel> layer(RenderLayerParent<?, ?> playerRenderer,
                                                                     ItemModelResolver models) {
         SWITCH.renderersMade();
+        DRAWN.clear();
         return new Layer((RenderLayerParent<AvatarRenderState, PlayerModel>) playerRenderer, models, SWITCH);
     }
 
@@ -187,40 +208,53 @@ public final class DressSkirt {
                 return;
             }
             PlayerModel player = getParentModel();
-            SkirtPose hang = SkirtPose.of(player, state);
+            SkirtPose hang = SkirtPose.of(player, state, state.isPassenger && inBoat(state));
             Identifier model = hang.seated() ? skirt.withSuffix(SEATED) : skirt;
-            if (!inPack(model)) {
+            if (!inPack(model) || !body(player)) {
                 return;
             }
-            // A pose stack of our own: whatever happens below, the renderer's is not left half pushed.
-            PoseStack pose = new PoseStack();
-            pose.last().set(poseStack.last());
-            if (!place(player, hang, pose)) {
-                return;
+            Identifier band = skirt.withSuffix(BAND);
+            submit(model, hang.onBody(), player, poseStack, collector, lightCoords, state);
+            if (inPack(band)) {
+                submit(band, SkirtPose.bandOnBody(), player, poseStack, collector, lightCoords, state);
             }
+            drew(skirt);
+        }
+
+        /** Hand the game one model to draw, {@code onBody} from the body part of {@code player}. */
+        private void submit(Identifier model, Matrix4f onBody, PlayerModel player, PoseStack poseStack,
+                            SubmitNodeCollector collector, int lightCoords, AvatarRenderState state) {
             // A new render state each time, as the game makes for every entity: what is submitted is
             // drawn later and still refers to it.
             ItemStackRenderState item = new ItemStackRenderState();
             models.updateForTopItem(item, drawn.computeIfAbsent(model, Layer::item), ItemDisplayContext.NONE,
                     Minecraft.getInstance().level, null, 0);
-            if (item.isEmpty()) {
-                return;
+            if (!item.isEmpty()) {
+                item.submit(place(player, onBody, poseStack), collector, lightCoords,
+                        LivingEntityRenderer.getOverlayCoords(state, 0.0F), state.outlineColor);
             }
-            item.submit(pose, collector, lightCoords, LivingEntityRenderer.getOverlayCoords(state, 0.0F),
-                    state.outlineColor);
-            skirts.drew();
         }
 
-        /** Move {@code pose} from the model's space to the skirt's; false when the body is hidden. */
-        static boolean place(PlayerModel player, SkirtPose hang, PoseStack pose) {
-            ModelPart root = player.root();
-            if (!root.visible || !player.body.visible) {
-                return false;
-            }
-            root.translateAndRotate(pose);
+        /** Whether the player's body, which the skirt hangs from, is drawn at all. */
+        static boolean body(PlayerModel player) {
+            return player.root().visible && player.body.visible;
+        }
+
+        /** From where {@code poseStack} has the player's model to a model {@code onBody} from its body part. */
+        static PoseStack place(PlayerModel player, Matrix4f onBody, PoseStack poseStack) {
+            // A pose stack of our own: whatever happens, the renderer's is not left half pushed.
+            PoseStack pose = new PoseStack();
+            pose.last().set(poseStack.last());
+            player.root().translateAndRotate(pose);
             player.body.translateAndRotate(pose);
-            pose.mulPose(hang.onBody());
-            return true;
+            pose.mulPose(onBody);
+            return pose;
+        }
+
+        private static boolean inBoat(AvatarRenderState state) {
+            ClientLevel level = Minecraft.getInstance().level;
+            Entity player = level == null ? null : level.getEntity(state.id);
+            return player != null && player.getVehicle() instanceof AbstractBoat;
         }
 
         /** Whether the pack has the model and it was baked, and would not be drawn as the purple "missing" cube. */
