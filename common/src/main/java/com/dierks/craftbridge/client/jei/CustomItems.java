@@ -6,6 +6,7 @@ import net.minecraft.world.item.ItemStack;
 
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -24,10 +25,10 @@ final class CustomItems {
     }
 
     /** What JEI was given: the items, and the rules their keys were worked out under. */
-    private record Given(Set<Key> keys, ItemIdentity.Rules rules) {
+    private record Given(Set<Key> keys, ItemIdentity.Rules rules, List<ItemStack> stacks) {
     }
 
-    private static volatile Given given = new Given(Set.of(), ItemIdentity.Rules.LEGACY);
+    private static volatile Given given = new Given(Set.of(), ItemIdentity.Rules.LEGACY, List.of());
 
     private CustomItems() {
     }
@@ -56,12 +57,17 @@ final class CustomItems {
 
     /** Record what JEI was just given, replacing what it had before. */
     static void registered(Collection<ItemStack> stacks, ItemIdentity.Rules rules) {
-        given = new Given(Set.copyOf(keysOf(stacks, rules)), rules);
+        given = new Given(Set.copyOf(keysOf(stacks, rules)), rules, List.copyOf(stacks));
     }
 
     /** Every custom item JEI was last given. */
     static Set<Key> registered() {
         return given.keys();
+    }
+
+    /** One stack of every custom item JEI was last given, in catalog order. */
+    static List<ItemStack> stacks() {
+        return given.stacks();
     }
 
     /** The rules JEI's subtypes follow until it next loads its plugins. */

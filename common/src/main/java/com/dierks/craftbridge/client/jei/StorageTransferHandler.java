@@ -237,7 +237,8 @@ public final class StorageTransferHandler implements IRecipeTransferHandler<Craf
      */
     private static String recipeId(RecipeHolder<CraftingRecipe> recipe) {
         try {
-            return recipe.id().identifier().toString();
+            // The server knows the recipe by its own id, not the one its exact copy has in JEI.
+            return ExactRecipeDisplays.serverId(recipe.id()).identifier().toString();
         } catch (RuntimeException e) {
             return "";
         }
