@@ -23,6 +23,7 @@ import net.minecraft.world.item.crafting.Recipe;
 import net.minecraft.world.item.crafting.RecipeHolder;
 import net.minecraft.world.item.crafting.ShapedRecipe;
 import net.minecraft.world.item.crafting.ShapelessRecipe;
+import net.minecraft.world.item.crafting.SmeltingRecipe;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -173,6 +174,38 @@ class SyncedRecipesTest {
                 new Made("hcm:mailbox", iron, head("Mailbox", WOOD)),
                 new Made("hcm:computer", planks, head("Personal Computer", IRON))),
                 "two recipes that swapped an ingredient are not the two they were");
+    }
+
+    /** A furnace recipe as a sync would decode it: this ingredient cooks into a brownie. */
+    private static RecipeHolder<?> smelting(RegistryAccess registries, ItemStack ingredient, int cookTime,
+                                            int experienceMillis) {
+        LinkProtocol.Recipes part = new LinkProtocol.Recipes(1, 0, 1,
+                List.of(ItemBlobs.encode(ingredient, registries),
+                        ItemBlobs.encode(GameStacks.named(Items.COOKIE, "Brownie"), registries)),
+                List.of(new LinkProtocol.RecipeDisplay("hcm:baked_brownie", LinkProtocol.KIND_SMELTING, 0, 0,
+                        List.of(List.of(0)), 1, cookTime, experienceMillis)));
+        ExactRecipes.Built built = ExactRecipes.build(List.of(part), registries);
+        assertEquals(1, built.smelting().size(), "the test's own furnace recipe did not build");
+        RecipeHolder<?> holder = built.smelting().get(0);
+        Recipe<?> decoded = overTheWire(holder.value(), registries);
+        assertSame(SmeltingRecipe.class, decoded.getClass(), "the game's own class, as a sync decodes it");
+        return new RecipeHolder<>(holder.id(), decoded);
+    }
+
+    @Test
+    void aCookingRecipeIsToldByItsInputItsTimeAndItsExperience() {
+        RegistryAccess registries = GameStacks.registries();
+        ItemStack batter = new ItemStack(Items.WHEAT);
+        OptionalInt baked = SyncedRecipes.contentFingerprint(List.of(smelting(registries, batter, 200, 350)), registries);
+        assertTrue(baked.isPresent());
+        assertEquals(baked, SyncedRecipes.contentFingerprint(List.of(smelting(registries, batter, 200, 350)), registries),
+                "the same recipe synced again");
+        assertNotEquals(baked, SyncedRecipes.contentFingerprint(List.of(smelting(registries, batter, 100, 350)), registries),
+                "another cooking time");
+        assertNotEquals(baked, SyncedRecipes.contentFingerprint(List.of(smelting(registries, batter, 200, 700)), registries),
+                "another experience");
+        assertNotEquals(baked, SyncedRecipes.contentFingerprint(
+                List.of(smelting(registries, new ItemStack(Items.COCOA_BEANS), 200, 350)), registries), "another input");
     }
 
     @Test
