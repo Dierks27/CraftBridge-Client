@@ -21,6 +21,8 @@ Works with every CraftBridge the mod worked with before; nothing in the link cha
   is missing or fails, it switches itself off for the rest of the game with one line in the log
   (`no longer draws the unicorn's horn itself`) and the server's horn is shown as before.
 * On Fabric and on NeoForge, Minecraft 26.2 and 26.3.
+* Known: with a shader pack that draws entity shadows (Iris on Fabric), the server's horn can still
+  cast a small second shadow while the head is down or up.
 
 ## 0.5.2
 
