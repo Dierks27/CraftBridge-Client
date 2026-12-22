@@ -11,8 +11,8 @@ package com.dierks.craftbridge.client.jei;
  *       out; the decision is made once nothing has arrived for a moment. Two hundred recipe
  *       updates in a row cost one restart, or none.</li>
  *   <li><b>None when nothing changed.</b> At that moment it asks what JEI has loaded. A catalog
- *       or a recipe set JEI already has, and recipe updates that no recipe sync came with, are
- *       not a reason.</li>
+ *       or a recipe set JEI already has, recipe updates that no recipe sync came with, and a
+ *       recipe sync that brought the recipes JEI already read, are not a reason.</li>
  *   <li><b>Never twice for the same data.</b> If a restart did not make JEI load what it was
  *       for, the same data arriving again does not ask again.</li>
  *   <li><b>Never from inside one.</b> While a restart is being carried out nothing is decided,
@@ -22,10 +22,25 @@ package com.dierks.craftbridge.client.jei;
  *       apart.</li>
  * </ul>
  *
- * <p>Recipe updates are held only while that is safe: the server has answered the hello (so it
- * is a CraftBridge server), JEI is up, and there is a way to restart it later. At any other time
- * {@link #recipeUpdate} answers false and JEI's own handler runs at once, exactly as without the
- * mod: that is how JEI starts on joining, and what happens on every other server.
+ * <p><b>Whose answer.</b> What a recipe update that arrives while JEI is up is answered with
+ * depends on the server:
+ * <ul>
+ *   <li>On a CraftBridge server (it answered the hello) every update is held, the plan decides
+ *       as above, and JEI's own handler never runs for one.</li>
+ *   <li>On any other server, or one whose hello attempts all went unanswered, the first update
+ *       of a burst is JEI's at once, exactly as without the mod: a server that sends one update
+ *       at a time never notices the mod. Only updates that follow within
+ *       {@link #UPDATE_QUIET_TICKS} of the one before, which without the mod would each restart
+ *       JEI again, are held, and that rest of the burst is answered with one run of JEI's own
+ *       handler ({@link Verdict#PASS_ON}).</li>
+ *   <li>While the hello is still out ({@link #connecting}) the same goes for an update a recipe
+ *       sync came with (the pair a server sends right after a join, which JEI's handler takes
+ *       without dropping anything). An update without one waits for the answer, so a plugin
+ *       reload in the first seconds after joining is decided as on a CraftBridge server and not
+ *       handed to JEI's handler a moment too early.</li>
+ * </ul>
+ * While JEI is not up (the update it starts on when joining), or when nothing could answer a
+ * held update later, {@link #recipeUpdate} answers false and JEI's own handler runs at once.
  *
  * <p>Not thread safe; everything here happens on the client thread.
  */
@@ -50,6 +65,13 @@ final class RestartPlan {
         boolean hasRecipes(Object recipes);
 
         /**
+         * The synced recipes the loader holds now, as something to compare with {@code equals},
+         * when they are not the ones JEI read when it last started (or that cannot be told);
+         * null when they are.
+         */
+        Object newSyncedRecipes();
+
+        /**
          * The synced recipes the loader still holds while JEI has dropped them and shows the
          * client's built-in ones instead; null when JEI has them, or there are none to have.
          */
@@ -57,6 +79,12 @@ final class RestartPlan {
 
         /** Whether a restart now would close JEI's recipe screen under the player. */
         boolean recipeScreenOpen();
+
+        /** Whether JEI can be restarted in a way that cannot cost it the synced recipes. */
+        boolean canRestart();
+
+        /** Whether JEI's own answer to a recipe update can be run later, from the client tick. */
+        boolean canPassOn();
     }
 
     enum Verdict {
@@ -67,12 +95,19 @@ final class RestartPlan {
         /** Decided: recipe updates were held, and nothing JEI shows changed with them. */
         UNCHANGED,
         /** Restart JEI now, then call {@link RestartPlan#restartDone}. */
-        RESTART
+        RESTART,
+        /**
+         * Not a CraftBridge server's business: run JEI's own answer to a recipe update now, once
+         * for all the updates held, then call {@link RestartPlan#restartDone}.
+         */
+        PASS_ON
     }
 
     /**
      * @param updates  how many recipe updates were held since the last decision
-     * @param sync     a recipe sync came with them: JEI must read the synced recipes again
+     * @param sync     a recipe sync came with them. With {@link Verdict#RESTART}: it brought
+     *                 other recipes than JEI read, and JEI must read them. With
+     *                 {@link Verdict#UNCHANGED}: it brought the recipes JEI already has.
      * @param catalog  a catalog arrived that JEI has not loaded
      * @param recipes  a set of exact recipes arrived that JEI has not loaded
      * @param giveBack the synced recipes JEI dropped, to be announced again before the restart;
@@ -94,16 +129,21 @@ final class RestartPlan {
     }
 
     private boolean linked;
+    /** The hello is out and may still be answered: whose server this is will be known shortly. */
+    private boolean awaited;
     private boolean jeiUp;
     private boolean restarting;
 
     private int held;
+    /** When the last recipe update came with JEI up: tells the first of a burst from the rest. */
+    private long lastUpdateAt = Long.MIN_VALUE / 2;
     private boolean syncSinceStart;
     private Object wantedCatalog;
     private Object wantedRecipes;
 
     private Object triedCatalog;
     private Object triedRecipes;
+    private Object triedSynced;
     /** How often JEI has started; tells a restart of ours from one that came after it. */
     private long starts;
     /** The synced recipes last handed back to JEI, until it is seen to have kept them. */
@@ -121,8 +161,19 @@ final class RestartPlan {
 
     // ---- what happened ---------------------------------------------------------------
 
+    /** A connection was made and the hello is on its way: the answer decides whose server this is. */
+    void connecting() {
+        awaited = true;
+    }
+
+    /** Every hello went unanswered: there is no CraftBridge on this server. */
+    void serverSilent() {
+        awaited = false;
+    }
+
     /** The server answered the hello: this is a CraftBridge server. */
     void serverAnswered() {
+        awaited = false;
         if (linked) {
             return;
         }
@@ -135,12 +186,15 @@ final class RestartPlan {
     /** The connection is gone, or the mod went dormant: nothing that was asked for matters now. */
     void forget() {
         linked = false;
+        awaited = false;
         held = 0;
+        lastUpdateAt = Long.MIN_VALUE / 2;
         syncSinceStart = false;
         wantedCatalog = null;
         wantedRecipes = null;
         triedCatalog = null;
         triedRecipes = null;
+        triedSynced = null;
         handedBack = null;
         notKept = null;
         quiet = -1;
@@ -165,15 +219,26 @@ final class RestartPlan {
     /**
      * The server sent a recipe update, which JEI answers by restarting.
      *
-     * @param canRestart whether JEI can be restarted later; when not, nothing may be held
      * @return true when the update is held here and JEI's own handler must not run now; false
      *         when it must, as without the mod
      */
-    boolean recipeUpdate(boolean canRestart) {
+    boolean recipeUpdate(Jei jei) {
         if (restarting) {
             return true; // never into JEI while it is being restarted
         }
-        if (!linked || !jeiUp || !canRestart) {
+        if (!jeiUp) {
+            return false; // the update JEI starts on
+        }
+        if (!jei.canPassOn() && !(linked && jei.canRestart())) {
+            return false; // nothing could answer it later: holding it would lose it
+        }
+        boolean first = held == 0 && now - lastUpdateAt >= UPDATE_QUIET_TICKS;
+        lastUpdateAt = now;
+        if (!linked && first && (!awaited || syncSinceStart)) {
+            // Not a CraftBridge server as far as anyone knows, and no update came just before
+            // this one: JEI's, at once, as without the mod. While the hello is still out that
+            // goes only for an update a sync came with, which JEI's handler cannot answer by
+            // dropping the synced recipes.
             return false;
         }
         held++;
@@ -232,6 +297,28 @@ final class RestartPlan {
             // Stopped, or not started yet. When it starts it reads everything; decide then.
             return Decision.WAIT;
         }
+        if (held > 0 && !linked && awaited && now < deadline) {
+            // The hello is out. In a moment it is known whether this is a CraftBridge server,
+            // and so whether these updates are JEI's to answer or the plan's.
+            return Decision.WAIT;
+        }
+        if (held > 0 && !(linked && jei.canRestart()) && jei.canPassOn()) {
+            // Not a CraftBridge server, or one whose JEI cannot be restarted safely: JEI's own
+            // answer, as without the mod, but once for all that were held and not from inside
+            // the packet handler.
+            if (jei.recipeScreenOpen() || now - restartedAt < RESTART_GAP_TICKS) {
+                return Decision.WAIT;
+            }
+            Decision decision = new Decision(Verdict.PASS_ON, held, syncSinceStart, false, false, null);
+            wantedCatalog = null; // JEI's stop and start reads whatever is there to read
+            wantedRecipes = null;
+            held = 0;
+            syncSinceStart = false;
+            quiet = -1;
+            restartedAt = now;
+            restarting = true;
+            return decision;
+        }
         boolean catalog = wantedCatalog != null && !jei.hasCatalog(wantedCatalog);
         boolean recipes = wantedRecipes != null && !jei.hasRecipes(wantedRecipes);
         if (!catalog) {
@@ -240,7 +327,11 @@ final class RestartPlan {
         if (!recipes) {
             wantedRecipes = null;
         }
-        boolean sync = held > 0 && syncSinceStart;
+        // A sync is a reason only with a recipe update (JEI itself waits for one), only when it
+        // brought other recipes than JEI read, and only once for the same ones.
+        boolean synced = held > 0 && syncSinceStart;
+        Object newSynced = synced ? jei.newSyncedRecipes() : null;
+        boolean sync = newSynced != null && !newSynced.equals(triedSynced);
         Object lost = linked ? jei.lostSyncedRecipes() : null;
         if (lost == null) {
             handedBack = null;
@@ -256,8 +347,11 @@ final class RestartPlan {
             int updates = held;
             held = 0;
             quiet = -1;
-            return updates > 0 ? new Decision(Verdict.UNCHANGED, updates, false, false, false, null)
-                    : Decision.NOTHING;
+            if (updates == 0) {
+                return Decision.NOTHING;
+            }
+            syncSinceStart = false; // looked at: it is not news for the next burst
+            return new Decision(Verdict.UNCHANGED, updates, synced && newSynced == null, false, false, null);
         }
         if (jei.recipeScreenOpen() || now - restartedAt < RESTART_GAP_TICKS) {
             return Decision.WAIT; // asked again every tick until the time is right
@@ -268,6 +362,9 @@ final class RestartPlan {
         }
         if (recipes) {
             triedRecipes = wantedRecipes;
+        }
+        if (sync) {
+            triedSynced = newSynced;
         }
         if (giveBack != null) {
             handedBack = giveBack;
@@ -283,7 +380,7 @@ final class RestartPlan {
         return decision;
     }
 
-    /** The restart {@link #tick} asked for has been carried out, or has failed. */
+    /** The restart or the passing on {@link #tick} asked for has been carried out, or has failed. */
     void restartDone() {
         restarting = false;
     }

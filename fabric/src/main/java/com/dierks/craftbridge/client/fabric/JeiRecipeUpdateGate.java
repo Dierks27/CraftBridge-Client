@@ -1,5 +1,7 @@
 package com.dierks.craftbridge.client.fabric;
 
+import com.dierks.craftbridge.client.ClientRegistries;
+import com.dierks.craftbridge.client.SyncedRecipes;
 import com.dierks.craftbridge.client.jei.JeiRestart;
 import com.mojang.logging.LogUtils;
 import net.fabricmc.fabric.api.client.recipe.v1.sync.ClientRecipeSynchronizedEvent;
@@ -11,6 +13,7 @@ import net.minecraft.client.multiplayer.ClientPacketListener;
 import org.slf4j.Logger;
 
 import java.lang.reflect.Field;
+import java.util.OptionalInt;
 import java.util.function.BooleanSupplier;
 
 /**
@@ -24,10 +27,11 @@ import java.util.function.BooleanSupplier;
  * a row and a window that did not answer for most of a minute.
  *
  * <p>JEI's API offers no say in this, so the gate takes the place of that event's invoker. It
- * asks {@link JeiRestart#holdRecipeUpdate} whether to hold the update; when not (no CraftBridge
- * server, or JEI is not up yet) it runs the invoker it replaced, at once, exactly as before. A
- * held update is answered later from the client tick, once for the whole burst, and only if
- * there is something new for JEI to read.
+ * asks {@link JeiRestart#holdRecipeUpdate} whether to hold the update; when not (JEI is not up
+ * yet, or this is the first update of a burst on a server without CraftBridge) it runs the
+ * invoker it replaced, at once, exactly as before. Held updates are answered later from the
+ * client tick, once for all of them: on a CraftBridge server only if there is something new for
+ * JEI to read, on any other server with one run of the invoker it replaced.
  *
  * <p>This leans on two things that are not API: JEI's event class, found by name, and the field
  * Fabric API's {@code Event} keeps its invoker in. If either is not where it was, the gate is
@@ -96,7 +100,7 @@ final class JeiRecipeUpdateGate implements JeiRestart.Loader {
                 throw new IllegalStateException("the event did not take the gate");
             }
             if (first) {
-                LOGGER.info("CraftBridge: on a CraftBridge server, JEI now answers a burst of recipe updates once, not once each");
+                LOGGER.info("CraftBridge: JEI now answers a burst of recipe updates from the server once, not once each");
             } else {
                 LOGGER.debug("CraftBridge: JEI's recipe-update event was rebuilt; gate put back");
             }
@@ -186,6 +190,14 @@ final class JeiRecipeUpdateGate implements JeiRestart.Loader {
         // Fabric API's own event, with the recipes Fabric API still holds: JEI's listener takes
         // them exactly as it did when the server sent them.
         ClientRecipeSynchronizedEvent.EVENT.invoker().onRecipesSynchronized(Minecraft.getInstance(), held);
+    }
+
+    @Override
+    public OptionalInt contentOf(Object heldSyncedRecipes) {
+        if (!(heldSyncedRecipes instanceof SynchronizedRecipes held)) {
+            return OptionalInt.empty();
+        }
+        return SyncedRecipes.contentFingerprint(held.recipes(), ClientRegistries.current());
     }
 
     /** The synced recipes the current connection's recipe container holds, or null for none. */

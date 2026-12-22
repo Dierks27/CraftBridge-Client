@@ -7,6 +7,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Method;
+import java.util.OptionalInt;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -31,6 +32,18 @@ class JeiRestartTest {
 
     private static final class CountingLoader implements JeiRestart.Loader {
         private int handlerRuns;
+        /** The synced recipes the loader holds: a new object for every sync, as in the game. */
+        private Object held;
+        /** What they show; empty when that cannot be worked out. */
+        private OptionalInt content = OptionalInt.empty();
+        private int contentAsked;
+
+        /** The server syncs its recipes: a new set of objects, whatever is in it. */
+        void synced(int showing) {
+            held = new Object();
+            content = OptionalInt.of(showing);
+            JeiRestart.recipeSyncArrived();
+        }
 
         @Override
         public boolean runJeisRecipeUpdate() {
@@ -40,11 +53,17 @@ class JeiRestartTest {
 
         @Override
         public Object heldSyncedRecipes() {
-            return null;
+            return held;
         }
 
         @Override
         public void announceSyncedRecipes() {
+        }
+
+        @Override
+        public OptionalInt contentOf(Object heldSyncedRecipes) {
+            contentAsked++;
+            return content;
         }
     }
 
@@ -116,8 +135,71 @@ class JeiRestartTest {
     }
 
     @Test
+    void thePinnedJeiSaysWhetherItHasTheSyncedRecipes() throws ReflectiveOperationException {
+        // What the mod asks when JEI starts, to know which recipes it read. Without it every
+        // sync that comes with an update restarts JEI once, changed or not.
+        Class<?> internal = Class.forName("mezz.jei.common.Internal");
+        assertEquals(boolean.class, internal.getMethod("hasClientSyncedRecipes").getReturnType());
+        assertEquals(false, internal.getMethod("hasClientSyncedRecipes").invoke(null), "none were ever synced here");
+    }
+
+    @Test
+    void aStormWithASyncOfTheRecipesJeiAlreadyReadRestartsNothing() {
+        loader.synced(7);
+        JeiRestart.jeiStarted(true); // JEI came up with them
+        tick(A_LONG_TIME);
+        assertEquals(0, restarts());
+
+        // What a server does that sends everything again after every burst: the same recipes
+        // as new objects, then a recipe update.
+        for (int burst = 0; burst < 5; burst++) {
+            loader.synced(7);
+            for (int i = 0; i < 200; i++) {
+                assertTrue(JeiRestart.holdRecipeUpdate());
+            }
+            tick(A_LONG_TIME);
+        }
+        assertEquals(0, restarts(), "the same recipes again are nothing new for JEI to read");
+        int asked = loader.contentAsked;
+        JeiRestart.jeiStarted(true); // JEI starts again while the loader holds the same set
+        JeiRestart.jeiStarted(true);
+        assertEquals(asked, loader.contentAsked, "worked out once for each set the server syncs");
+        tick(A_LONG_TIME);
+
+        loader.synced(8); // other recipes
+        assertTrue(JeiRestart.holdRecipeUpdate());
+        tick(A_LONG_TIME);
+        assertEquals(1, restarts());
+    }
+
+    @Test
+    void aSyncWhoseContentCannotBeWorkedOutIsTakenAsNew() {
+        loader.synced(7);
+        JeiRestart.jeiStarted(true);
+        tick(A_LONG_TIME);
+        loader.synced(7);
+        loader.content = OptionalInt.empty(); // a recipe this client cannot write out
+        assertTrue(JeiRestart.holdRecipeUpdate());
+        tick(A_LONG_TIME);
+        assertEquals(1, restarts(), "nothing is concluded from a comparison that could not be made");
+    }
+
+    @Test
+    void aSyncAfterJeiStartedOnTheClientsBuiltInRecipesRestartsItOnce() {
+        loader.synced(7);
+        JeiRestart.jeiStarted(false); // JEI is on the client's built-in recipes, though the loader holds these
+        tick(A_LONG_TIME);
+        loader.synced(7); // the same recipes, synced again
+        tick(A_LONG_TIME);
+        assertEquals(0, restarts(), "no recipe update came yet");
+        assertTrue(JeiRestart.holdRecipeUpdate());
+        tick(A_LONG_TIME);
+        assertEquals(1, restarts(), "the synced recipes are news to a JEI that has not read them");
+    }
+
+    @Test
     void aStormWithARecipeSyncIsAnsweredWithOneRestartThatCannotDropTheSyncedRecipes() {
-        JeiRestart.recipeSyncArrived();
+        loader.synced(7);
         for (int i = 0; i < 200; i++) {
             assertTrue(JeiRestart.holdRecipeUpdate());
         }
@@ -158,13 +240,57 @@ class JeiRestartTest {
     }
 
     @Test
-    void onAServerThatNeverAnsweredNothingIsHeld() {
+    void onAServerWithoutCraftBridgeAStormIsTheFirstUpdateAndOneRunOfJeisOwnHandlerForTheRest() {
         JeiRestart.forget();
-        for (int i = 0; i < 200; i++) {
-            assertFalse(JeiRestart.holdRecipeUpdate(), "JEI's own handler runs, exactly as without the mod");
+        assertFalse(JeiRestart.holdRecipeUpdate(), "the first of a burst is JEI's at once, as without the mod");
+        for (int i = 1; i < 200; i++) {
+            assertTrue(JeiRestart.holdRecipeUpdate(), "update " + i + " would have restarted JEI in the packet handler");
         }
-        tick(A_LONG_TIME);
         assertEquals(0, restarts());
+        tick(A_LONG_TIME);
+        assertEquals(1, loader.handlerRuns, "what JEI does with a recipe update, once for the rest of the burst");
+        assertEquals(0, hookRuns, "and nothing of the mod's own on a server that is not a CraftBridge server");
+
+        assertFalse(JeiRestart.holdRecipeUpdate(), "and a lone update long after is JEI's at once again");
+        tick(A_LONG_TIME);
+        assertEquals(1, loader.handlerRuns);
+    }
+
+    @Test
+    void theRecipesAServerSyncsRightAfterAJoinGoStraightToJei() {
+        JeiRestart.forget();
+        JeiRestart.connecting();
+        loader.synced(7);
+        assertFalse(JeiRestart.holdRecipeUpdate(), "JEI's handler takes a sync and its update as it did in 0.5.1");
+    }
+
+    @Test
+    void aStormBeforeTheHelloIsAnsweredWaitsAndThenNeverReachesJeisHandler() {
+        JeiRestart.forget();
+        JeiRestart.connecting(); // joined; the hello is out
+        for (int i = 0; i < 200; i++) {
+            assertTrue(JeiRestart.holdRecipeUpdate());
+        }
+        tick(RestartPlan.UPDATE_QUIET_TICKS + 40);
+        assertEquals(0, restarts(), "not handed to JEI a moment before the server answers");
+        JeiRestart.serverAnswered();
+        tick(A_LONG_TIME);
+        assertEquals(0, restarts(), "a CraftBridge server after all, and nothing JEI shows changed");
+    }
+
+    @Test
+    void aStormOnAServerThatNeverAnswersIsHandedToJeiOnceTheHelloIsGivenUpOn() {
+        JeiRestart.forget();
+        JeiRestart.connecting();
+        for (int i = 0; i < 200; i++) {
+            assertTrue(JeiRestart.holdRecipeUpdate());
+        }
+        tick(RestartPlan.UPDATE_QUIET_TICKS + 40);
+        assertEquals(0, restarts());
+        JeiRestart.serverSilent();
+        tick(1);
+        assertEquals(1, loader.handlerRuns);
+        assertEquals(0, hookRuns);
     }
 
     @Test
@@ -179,5 +305,9 @@ class JeiRestartTest {
         // With a restart hook (JEI 31) the loader is not needed; without one (JEI 30) it is the
         // only way, and holding an update that can never be answered would lose it.
         assertEquals(jeiHasRestartHook, JeiRestart.holdRecipeUpdate());
+        // On a server that is not a CraftBridge server only JEI's own handler may answer, and
+        // without the loader's side there is no reaching it.
+        JeiRestart.forget();
+        assertFalse(JeiRestart.holdRecipeUpdate());
     }
 }

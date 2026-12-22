@@ -18,7 +18,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * none, never one each, and nothing that arrives twice restarts JEI twice.
  *
  * <p>The world around the plan is played here: a JEI that, when restarted, reads whatever the
- * server last sent, and that restarts itself for every recipe update the plan does not hold.
+ * server last sent, and that restarts itself for every recipe update the plan does not hold. A
+ * recipe update the plan holds reaches JEI's own handler only when the plan passes the burst on.
  */
 class RestartPlanTest {
 
@@ -30,9 +31,12 @@ class RestartPlanTest {
     /** What the server last sent, on disk for JEI's next start. */
     private Object sentCatalog = "catalog 1";
     private Object sentRecipes = "recipes 1";
+    /** The synced recipes the loader holds: what the server last synced. */
+    private Object sentSynced = "synced 1";
     /** What JEI read when it last started. */
     private Object loadedCatalog = "catalog 1";
     private Object loadedRecipes = "recipes 1";
+    private Object loadedSynced = "synced 1";
     /** A stored set JEI cannot read: a restart for it loads nothing new. */
     private boolean unreadable;
     /** The synced recipes the loader holds and JEI has dropped, or null. */
@@ -45,8 +49,11 @@ class RestartPlanTest {
     private final List<RestartPlan.Decision> restarts = new ArrayList<>();
     /** Restarts JEI did on its own, in the packet handler, because an update was not held. */
     private int jeisOwnRestarts;
+    /** Bursts the plan handed to JEI's own handler, from the tick, once each. */
+    private final List<RestartPlan.Decision> passedOn = new ArrayList<>();
     private final List<RestartPlan.Decision> unchanged = new ArrayList<>();
     private boolean canRestart = true;
+    private boolean canPassOn = true;
 
     private final RestartPlan.Jei jei = new RestartPlan.Jei() {
         @Override
@@ -60,6 +67,11 @@ class RestartPlanTest {
         }
 
         @Override
+        public Object newSyncedRecipes() {
+            return sentSynced.equals(loadedSynced) ? null : sentSynced;
+        }
+
+        @Override
         public Object lostSyncedRecipes() {
             return lost;
         }
@@ -67,6 +79,16 @@ class RestartPlanTest {
         @Override
         public boolean recipeScreenOpen() {
             return recipeScreenOpen;
+        }
+
+        @Override
+        public boolean canRestart() {
+            return canRestart;
+        }
+
+        @Override
+        public boolean canPassOn() {
+            return canPassOn;
         }
     };
 
@@ -84,6 +106,7 @@ class RestartPlanTest {
         if (!unreadable) {
             loadedCatalog = sentCatalog;
             loadedRecipes = sentRecipes;
+            loadedSynced = sentSynced;
         }
         plan.jeiStarted();
     }
@@ -100,6 +123,11 @@ class RestartPlanTest {
                     jeiReloads();
                     plan.restartDone();
                 }
+                case PASS_ON -> {
+                    passedOn.add(decision);
+                    jeiReloads(); // JEI's own handler: a stop and a start
+                    plan.restartDone();
+                }
                 case UNCHANGED -> unchanged.add(decision);
                 case WAIT, NOTHING -> {
                 }
@@ -107,12 +135,34 @@ class RestartPlanTest {
         }
     }
 
+    /** Tick until the plan gives this verdict, leaving what it asks for to the caller. */
+    private void tickUntil(RestartPlan.Verdict verdict) {
+        for (int i = 0; i < A_LONG_TIME; i++) {
+            if (plan.tick(jei).verdict() == verdict) {
+                return;
+            }
+        }
+        throw new AssertionError("the plan never said " + verdict);
+    }
+
     /** The server sends a recipe update: held by the plan, or JEI restarts there and then. */
     private void recipeUpdate() {
-        if (!plan.recipeUpdate(canRestart)) {
+        if (!plan.recipeUpdate(jei)) {
             jeisOwnRestarts++;
             jeiReloads();
         }
+    }
+
+    /** The server syncs its recipes: the loader holds them from now on, and JEI is told. */
+    private void syncArrives(Object synced) {
+        sentSynced = synced;
+        plan.recipeSync();
+    }
+
+    /** A server that has not answered the hello, a moment after joining, with JEI up. */
+    private void joinedAndNotAnsweredYet() {
+        plan.forget();
+        plan.connecting();
     }
 
     private void catalogArrives(Object catalog) {
@@ -144,7 +194,7 @@ class RestartPlanTest {
         for (int i = 0; i < 200; i++) {
             recipeUpdate();
             if (i == 77) {
-                plan.recipeSync();
+                syncArrives("synced 2");
             }
             if (i % 4 == 0) {
                 tick(1); // the storm takes a while; the client keeps ticking through it
@@ -160,6 +210,63 @@ class RestartPlanTest {
         tick(A_LONG_TIME);
         assertEquals(1, restarts.size(), "one, however long one waits");
         assertEquals(0, jeisOwnRestarts);
+        assertEquals("synced 2", loadedSynced);
+    }
+
+    @Test
+    void aStormWithASyncOfTheRecipesJeiAlreadyReadRestartsNothing() {
+        // What a server does that sends everything again after every burst of changes: the
+        // recipe sync and one recipe update, with nothing in them that JEI has not read.
+        for (int i = 0; i < 200; i++) {
+            recipeUpdate();
+            if (i % 50 == 0) {
+                syncArrives("synced 1");
+            }
+            if (i % 4 == 0) {
+                tick(1);
+            }
+        }
+        tick(A_LONG_TIME);
+        assertEquals(0, restarts.size(), "the same recipes again are nothing new for JEI to read");
+        assertEquals(0, jeisOwnRestarts);
+        assertEquals(0, passedOn.size());
+        assertEquals(1, unchanged.size(), "said once");
+        assertEquals(200, unchanged.get(0).updates());
+        assertTrue(unchanged.get(0).sync(), "and said that a sync came with them");
+
+        recipeUpdate(); // a later update with no sync of its own
+        tick(A_LONG_TIME);
+        assertEquals(2, unchanged.size());
+        assertFalse(unchanged.get(1).sync(), "that sync was looked at; it is not reported twice");
+
+        syncArrives("synced 2"); // and now the server really has other recipes
+        recipeUpdate();
+        tick(A_LONG_TIME);
+        assertEquals(1, restarts.size());
+        assertTrue(restarts.get(0).sync());
+    }
+
+    @Test
+    void aSyncJeiCouldNotReadIsRestartedForOnceAndNotAgain() {
+        unreadable = true;
+        syncArrives("synced 2");
+        recipeUpdate();
+        tick(A_LONG_TIME);
+        assertEquals(1, restarts.size());
+        assertEquals("synced 1", loadedSynced, "JEI did not take them");
+        for (int i = 0; i < 20; i++) {
+            syncArrives("synced 2");
+            recipeUpdate();
+            tick(A_LONG_TIME);
+        }
+        assertEquals(1, restarts.size(), "the same recipes synced again do not ask again");
+
+        unreadable = false;
+        syncArrives("synced 3");
+        recipeUpdate();
+        tick(A_LONG_TIME);
+        assertEquals(2, restarts.size(), "other recipes are a new reason");
+        assertEquals("synced 3", loadedSynced);
     }
 
     @Test
@@ -239,16 +346,13 @@ class RestartPlanTest {
     @Test
     void nothingIsDecidedAndNothingReachesJeiWhileItIsBeingRestarted() {
         catalogArrives("catalog 2");
-        RestartPlan.Decision decision = plan.tick(jei);
-        while (decision.verdict() != RestartPlan.Verdict.RESTART) {
-            decision = plan.tick(jei);
-        }
+        tickUntil(RestartPlan.Verdict.RESTART);
         // The restart is now being carried out: JEI is stopping and starting.
         plan.jeiStopped();
         catalogArrives("catalog 3");
         plan.recipeSync();
         for (int i = 0; i < A_LONG_TIME; i++) {
-            assertTrue(plan.recipeUpdate(true), "an update never runs JEI's handler inside a restart");
+            assertTrue(plan.recipeUpdate(jei), "an update never runs JEI's handler inside a restart");
             assertSame(RestartPlan.Verdict.WAIT, plan.tick(jei).verdict(), "and no second restart starts inside it");
         }
         jeiReloads();
@@ -295,7 +399,7 @@ class RestartPlanTest {
 
     @Test
     void aSyncAloneRestartsNothingAndCountsForTheNextUpdate() {
-        plan.recipeSync();
+        syncArrives("synced 2");
         tick(A_LONG_TIME);
         assertEquals(0, restarts.size(), "JEI itself waits for the recipe update that follows a sync");
         recipeUpdate();
@@ -308,32 +412,213 @@ class RestartPlanTest {
         assertEquals(1, restarts.size(), "JEI read that sync when it restarted; it is not news twice");
     }
 
-    // ---- when nothing is held --------------------------------------------------------
+    // ---- servers that are not, or not yet, known to be CraftBridge servers -----------
 
     @Test
-    void onAServerThatNeverAnsweredEveryUpdateGoesStraightToJei() {
-        plan.forget();
-        for (int i = 0; i < 200; i++) {
+    void onAServerWithoutCraftBridgeOneUpdateAtATimeIsJeisAtOnceAsWithoutTheMod() {
+        plan.forget(); // no hello is out: every attempt went unanswered, or none was made
+        for (int i = 1; i <= 10; i++) {
             recipeUpdate();
+            assertEquals(i, jeisOwnRestarts, "JEI's own handler, there and then");
+            tick(RestartPlan.UPDATE_QUIET_TICKS);
         }
-        assertEquals(200, jeisOwnRestarts, "exactly as without the mod");
         tick(A_LONG_TIME);
+        assertEquals(0, passedOn.size(), "nothing was held, so nothing is answered later");
         assertEquals(0, restarts.size());
     }
 
     @Test
-    void whileJeiIsNotUpEveryUpdateGoesStraightToJei() {
-        plan.jeiStopped();
-        assertFalse(plan.recipeUpdate(true), "this is the update JEI starts on when joining");
+    void onAServerWithoutCraftBridgeAStormIsTheFirstUpdateAndThenOneRunForTheRest() {
+        plan.forget();
+        for (int i = 0; i < 200; i++) {
+            recipeUpdate();
+            if (i % 4 == 0) {
+                tick(1);
+            }
+            assertEquals(1, jeisOwnRestarts, "the first is JEI's at once; no other ran its handler in the packet handler");
+            assertEquals(0, passedOn.size(), "nothing more while they are still arriving");
+        }
+        tick(RestartPlan.UPDATE_QUIET_TICKS);
+        assertEquals(0, passedOn.size(), "nor until they have been quiet for the whole of the wait");
+        tick(1);
+        assertEquals(1, passedOn.size(), "what JEI does with a recipe update, once for the other 199");
+        assertEquals(199, passedOn.get(0).updates());
+        tick(A_LONG_TIME);
+        assertEquals(1, passedOn.size());
+        assertEquals(1, jeisOwnRestarts, "two restarts where there were two hundred");
+        assertEquals(0, restarts.size(), "and nothing of the plan's own: this is not a CraftBridge server");
     }
 
     @Test
-    void withNoWayToRestartJeiNothingIsHeld() {
+    void aStormBeforeTheServerAnswersTheHelloWaitsForTheAnswer() {
+        // A plugin reload a second or two after joining: the hello is out, not yet answered.
+        joinedAndNotAnsweredYet();
+        for (int i = 0; i < 200; i++) {
+            recipeUpdate();
+        }
+        tick(RestartPlan.UPDATE_QUIET_TICKS + 40);
+        assertEquals(0, jeisOwnRestarts, "not even the first: no sync came, and JEI would drop the synced recipes");
+        assertEquals(0, passedOn.size(), "not handed to JEI's handler a moment before the answer");
+        assertEquals(0, restarts.size());
+
+        plan.serverAnswered(); // it is a CraftBridge server after all
+        tick(A_LONG_TIME);
+        assertEquals(0, passedOn.size(), "so JEI's handler never ran");
+        assertEquals(0, restarts.size(), "and nothing JEI shows had changed");
+        assertEquals(1, unchanged.size());
+        assertEquals(200, unchanged.get(0).updates());
+    }
+
+    @Test
+    void theRecipesAServerSyncsRightAfterAJoinReachJeiAtOnce() {
+        // What a CraftBridge server does on a join: the sync, then one more recipe update for
+        // JEI to restart on. JEI's handler takes it without dropping anything, as in 0.5.1.
+        joinedAndNotAnsweredYet();
+        syncArrives("synced 2");
+        recipeUpdate();
+        assertEquals(1, jeisOwnRestarts, "straight to JEI: joining is as it was");
+        assertEquals("synced 2", loadedSynced);
+        plan.serverAnswered();
+        tick(A_LONG_TIME);
+        assertEquals(0, restarts.size());
+        assertEquals(0, passedOn.size());
+    }
+
+    @Test
+    void aStormBeforeTheHelloIsGivenUpOnIsAnsweredByJeiOnceItIs() {
+        joinedAndNotAnsweredYet();
+        for (int i = 0; i < 200; i++) {
+            recipeUpdate();
+        }
+        tick(RestartPlan.UPDATE_QUIET_TICKS + 40);
+        assertEquals(0, passedOn.size());
+        plan.serverSilent(); // the last hello went unanswered
+        tick(1);
+        assertEquals(1, passedOn.size());
+        assertEquals(200, passedOn.get(0).updates());
+        assertEquals(0, jeisOwnRestarts);
+    }
+
+    @Test
+    void aHelloThatIsNeverAnsweredNorGivenUpOnDoesNotHoldUpdatesForEver() {
+        joinedAndNotAnsweredYet();
+        recipeUpdate();
+        tick(RestartPlan.LONGEST_WAIT_TICKS - 1);
+        assertEquals(0, passedOn.size());
+        tick(1);
+        assertEquals(1, passedOn.size(), "an update that was held is never lost");
+    }
+
+    /** A storm on a server without CraftBridge: the first update is JEI's at once, the rest are held. */
+    private void stormWithoutCraftBridge(int updates) {
+        int before = jeisOwnRestarts;
+        for (int i = 0; i < updates; i++) {
+            recipeUpdate();
+        }
+        assertEquals(before + 1, jeisOwnRestarts);
+    }
+
+    @Test
+    void theRestOfTwoBurstsIsNeverHandedToJeiCloserThanTheGap() {
+        plan.forget();
+        stormWithoutCraftBridge(5);
+        tick(RestartPlan.UPDATE_QUIET_TICKS + 1);
+        assertEquals(1, passedOn.size());
+        stormWithoutCraftBridge(5);
+        tick(RestartPlan.RESTART_GAP_TICKS - 1);
+        assertEquals(1, passedOn.size(), "the second waits for the gap");
+        tick(1);
+        assertEquals(2, passedOn.size());
+    }
+
+    @Test
+    void updatesThatNeverPauseOnAServerWithoutCraftBridgeAreAnsweredEveryLongestWaitAtMost() {
+        plan.forget();
+        int ticks = 3 * RestartPlan.LONGEST_WAIT_TICKS;
+        for (int i = 0; i < ticks; i++) {
+            recipeUpdate(); // one every tick, for half a minute
+            tick(1);
+        }
+        assertEquals(1, jeisOwnRestarts, "only the very first ran JEI's handler in the packet handler");
+        assertTrue(passedOn.size() >= 2 && passedOn.size() <= 3, "about one answer per longest wait: " + passedOn.size());
+    }
+
+    @Test
+    void nothingReachesJeiWhileItsOwnHandlerIsRunningForABurst() {
+        plan.forget();
+        stormWithoutCraftBridge(5);
+        tickUntil(RestartPlan.Verdict.PASS_ON);
+        plan.jeiStopped(); // JEI's handler is stopping and starting it
+        for (int i = 0; i < A_LONG_TIME; i++) {
+            assertTrue(plan.recipeUpdate(jei), "an update never runs JEI's handler inside itself");
+            assertSame(RestartPlan.Verdict.WAIT, plan.tick(jei).verdict());
+        }
+        jeiReloads();
+        plan.restartDone();
+        tick(A_LONG_TIME);
+        assertEquals(0, passedOn.size(), "what arrived meanwhile was answered by the run it arrived in");
+        assertEquals(1, jeisOwnRestarts);
+    }
+
+    @Test
+    void theRestOfABurstHandedToJeiWaitsForItsRecipeScreenToClose() {
+        plan.forget();
+        recipeScreenOpen = true;
+        stormWithoutCraftBridge(5);
+        tick(A_LONG_TIME);
+        assertEquals(0, passedOn.size());
+        recipeScreenOpen = false;
+        tick(1);
+        assertEquals(1, passedOn.size());
+    }
+
+    // ---- when nothing is held --------------------------------------------------------
+
+    @Test
+    void whileJeiIsNotUpEveryUpdateGoesStraightToJei() {
+        plan.jeiStopped();
+        assertFalse(plan.recipeUpdate(jei), "this is the update JEI starts on when joining");
+        plan.forget();
+        assertFalse(plan.recipeUpdate(jei), "on any server");
+    }
+
+    @Test
+    void withNoWayToAnswerLaterNothingIsHeld() {
         canRestart = false;
+        canPassOn = false;
         for (int i = 0; i < 200; i++) {
             recipeUpdate();
         }
         assertEquals(200, jeisOwnRestarts, "holding one would lose it: there is no way to answer it later");
+    }
+
+    @Test
+    void withOnlyJeisOwnHandlerToAnswerWithAStormOnACraftBridgeServerIsStillOneRun() {
+        canRestart = false; // a JEI with no restart that is safe for its synced recipes
+        for (int i = 0; i < 200; i++) {
+            recipeUpdate();
+        }
+        tick(A_LONG_TIME);
+        assertEquals(0, jeisOwnRestarts);
+        assertEquals(1, passedOn.size());
+        assertEquals(200, passedOn.get(0).updates());
+        assertEquals(0, restarts.size());
+    }
+
+    @Test
+    void withNoHandlerToPassOnToACraftBridgeServersStormIsStillHeld() {
+        canPassOn = false; // no loader side; JEI's restart hook is enough on a CraftBridge server
+        for (int i = 0; i < 200; i++) {
+            recipeUpdate();
+        }
+        tick(A_LONG_TIME);
+        assertEquals(0, jeisOwnRestarts);
+        assertEquals(0, passedOn.size());
+        assertEquals(1, unchanged.size());
+
+        plan.forget(); // but on another server there would be nothing to answer with
+        recipeUpdate();
+        assertEquals(1, jeisOwnRestarts);
     }
 
     @Test
@@ -423,8 +708,10 @@ class RestartPlanTest {
         plan.forget();
         lost = new Object();
         jeiReloads();
-        recipeUpdate();
+        stormWithoutCraftBridge(5);
         tick(A_LONG_TIME);
         assertEquals(0, restarts.size(), "another server's JEI is none of the mod's business");
+        assertEquals(1, passedOn.size(), "the updates are JEI's to answer");
+        assertNull(passedOn.get(0).giveBack());
     }
 }

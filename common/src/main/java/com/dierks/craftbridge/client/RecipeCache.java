@@ -151,7 +151,7 @@ public final class RecipeCache {
      * One recipe's number, stirred before it is added to the others'. Added as they are, two
      * recipes that swapped an ingredient would add up to what they did before.
      */
-    private static int scrambled(int hash) {
+    static int scrambled(int hash) {
         hash ^= hash >>> 16;
         hash *= 0x85ebca6b;
         hash ^= hash >>> 13;

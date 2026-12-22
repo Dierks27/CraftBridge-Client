@@ -10,6 +10,7 @@ import org.slf4j.Logger;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.HashSet;
+import java.util.OptionalInt;
 import java.util.Set;
 
 /**
@@ -28,14 +29,20 @@ import java.util.Set;
  * re-registers a hundred recipes was two hundred JEI restarts in a row and a frozen window
  * (0.5.1 and before). JEI 31 also drops the recipes the server synced whenever a recipe update
  * comes without a fresh sync, which every one of those does, and then shows the client's
- * built-in recipes and says the server provides none. So once the server has answered the hello,
- * the loader's side holds those updates back ({@link #holdRecipeUpdate}) and this class answers
- * the whole burst once it is over: with one restart if a recipe sync came with it or the catalog
- * or recipes changed, and with none otherwise. Because JEI's own handler then never runs for an
- * update that had no sync, JEI never drops the synced recipes. If it dropped them all the same
- * (before the hello was answered, or with nothing holding the updates), they are handed back
- * to it and it is restarted once. All of that is decided in {@link RestartPlan}; this class feeds
- * it and carries its answers out.
+ * built-in recipes and says the server provides none. So while JEI is up the loader's side asks
+ * here whether to hold an update back ({@link #holdRecipeUpdate}), and this class answers what
+ * was held once the burst is over. On a CraftBridge server (it answered the hello) every update
+ * is held, and the answer is one restart if a recipe sync brought other recipes than JEI read
+ * or the catalog or recipes changed, and none otherwise. Because JEI's own handler then never
+ * runs for an update that had no sync, JEI never drops the synced recipes. If it dropped them
+ * all the same (with nothing holding the updates), they are handed back to it and it is
+ * restarted once. On any other server, and on one that never answers the hello, the first
+ * update of a burst goes to JEI at once, exactly as without the mod, and only the ones that
+ * follow within a second are held and answered with one run of JEI's own handler: two restarts
+ * for a storm where there were two hundred, and nothing changed for a server that sends one
+ * update at a time. While the hello is still out, an update no recipe sync came with waits for
+ * the answer. All of that is decided in {@link RestartPlan}; this class feeds it and carries its
+ * answers out.
  *
  * <p><b>How.</b> JEI's API has no way to ask for a restart. JEI 31 has an internal
  * {@code mezz.jei.common.Internal.restartJei()}, a plain stop and start, called here by
@@ -45,8 +52,10 @@ import java.util.Set;
  * and the log says a rejoin shows the new items.
  *
  * <p>A catalog is compared by what its items are, not by its bytes, and so are the recipes
- * ({@code RecipeCache.contentFingerprint}): a textured head carries a fresh random profile id
- * every time a plugin builds it, and must not restart JEI on every join or reload.
+ * ({@code RecipeCache.contentFingerprint}) and the synced recipes
+ * ({@code SyncedRecipes.contentFingerprint}): a textured head carries a fresh random profile id
+ * every time a plugin builds it, and must not restart JEI on every join or reload, and a server
+ * that syncs the same recipes again after a reload has given JEI nothing new to read.
  */
 public final class JeiRestart {
 
@@ -68,6 +77,12 @@ public final class JeiRestart {
 
         /** Announce those recipes again, as when they arrived; JEI takes them back. */
         void announceSyncedRecipes();
+
+        /**
+         * A number for what recipes from {@link #heldSyncedRecipes} show
+         * ({@code SyncedRecipes.contentFingerprint}); empty when it cannot be worked out.
+         */
+        OptionalInt contentOf(Object heldSyncedRecipes);
     }
 
     /** The custom items and rules of a catalog. */
@@ -88,6 +103,10 @@ public final class JeiRestart {
         }
     }
 
+    /** A synced set by what it shows. */
+    private record SyncedWant(int content) {
+    }
+
     private static final RestartPlan PLAN = new RestartPlan();
 
     private static final RestartPlan.Jei JEI = new RestartPlan.Jei() {
@@ -103,6 +122,15 @@ public final class JeiRestart {
             RecipesWant want = (RecipesWant) recipes;
             return want.fingerprint() == ExactRecipeDisplays.registeredFingerprint()
                     || want.content() == ExactRecipeDisplays.registeredContent();
+        }
+
+        @Override
+        public Object newSyncedRecipes() {
+            OptionalInt held = heldContent();
+            if (held.isEmpty() || loadedSynced.isEmpty()) {
+                return new Object(); // cannot be told: as if new, which is one restart for the burst
+            }
+            return held.getAsInt() == loadedSynced.getAsInt() ? null : new SyncedWant(held.getAsInt());
         }
 
         @Override
@@ -124,6 +152,16 @@ public final class JeiRestart {
             Minecraft client = Minecraft.getInstance();
             return client != null && client.gui.screen() instanceof IRecipesGui;
         }
+
+        @Override
+        public boolean canRestart() {
+            return JeiRestart.canRestart();
+        }
+
+        @Override
+        public boolean canPassOn() {
+            return loader != null;
+        }
     };
 
     private static volatile Loader loader;
@@ -134,12 +172,23 @@ public final class JeiRestart {
     private static Method restartHook;
     /** {@code Internal.hasClientFallbackRecipes()}: JEI shows the client's built-in recipes. */
     private static Method fallbackCheck;
+    /** {@code Internal.hasClientSyncedRecipes()}: JEI has the recipes the server synced. */
+    private static Method syncedCheck;
     /**
      * Whether JEI's own answer to a recipe update may drop the synced recipes (it has
      * {@code Internal.clearClientRecipes()}, JEI 31 and later). Assumed until seen otherwise.
      */
     private static boolean handlerDropsRecipes = true;
     private static boolean saidCannotRestart;
+
+    /** The held synced set whose content was last worked out, and that content. */
+    private static Object contentFor;
+    private static OptionalInt content = OptionalInt.empty();
+    /**
+     * What the synced recipes JEI read when it last started show: 0 when it read none (the
+     * server synced none, or JEI was on the client's built-in ones); empty when that is unknown.
+     */
+    private static OptionalInt loadedSynced = OptionalInt.empty();
 
     private JeiRestart() {
     }
@@ -158,7 +207,7 @@ public final class JeiRestart {
      *         handler must not run now; false when it must, exactly as without the mod
      */
     public static boolean holdRecipeUpdate() {
-        return PLAN.recipeUpdate(canRestart());
+        return PLAN.recipeUpdate(JEI);
     }
 
     /** The server synced its recipes (Fabric's recipe sync). */
@@ -167,6 +216,16 @@ public final class JeiRestart {
     }
 
     // ---- from the link ---------------------------------------------------------------
+
+    /** A server was joined and the hello is on its way. */
+    public static void connecting() {
+        PLAN.connecting();
+    }
+
+    /** Every hello went unanswered: this server has no CraftBridge. */
+    public static void serverSilent() {
+        PLAN.serverSilent();
+    }
 
     /** The server answered the hello: it is a CraftBridge server. */
     public static void serverAnswered() {
@@ -218,13 +277,60 @@ public final class JeiRestart {
     /** The connection is gone; a restart for it would be for nothing. */
     public static void forget() {
         PLAN.forget();
+        contentFor = null; // the recipes were the connection's
+        content = OptionalInt.empty();
     }
 
     // ---- from JEI --------------------------------------------------------------------
 
     /** JEI has loaded its plugins and is up. */
     static void jeiStarted() {
+        look();
+        OptionalInt read = OptionalInt.empty(); // unknown, unless JEI says which recipes it has
+        if (syncedCheck != null) {
+            try {
+                read = Boolean.TRUE.equals(syncedCheck.invoke(null)) ? heldContent() : OptionalInt.of(0);
+            } catch (Throwable e) {
+                // Unknown then: the next sync that comes with an update restarts JEI, as before.
+            }
+        }
+        loadedSynced = read;
         PLAN.jeiStarted();
+    }
+
+    /**
+     * For the tests, which have no running JEI to ask.
+     *
+     * @param readSynced whether JEI read the synced recipes the loader holds, rather than the
+     *                   client's built-in ones
+     */
+    static void jeiStarted(boolean readSynced) {
+        loadedSynced = readSynced ? heldContent() : OptionalInt.of(0);
+        PLAN.jeiStarted();
+    }
+
+    /** What the synced recipes the loader holds now show: 0 for none, empty for unknown. */
+    private static OptionalInt heldContent() {
+        Loader with = loader;
+        if (with == null) {
+            return OptionalInt.empty();
+        }
+        try {
+            Object held = with.heldSyncedRecipes();
+            if (held == null) {
+                return OptionalInt.of(0);
+            }
+            if (held != contentFor) {
+                // Worked out once for each set the server syncs; the loader hands out the same
+                // object for as long as it holds the same recipes.
+                OptionalInt shows = with.contentOf(held);
+                content = shows == null ? OptionalInt.empty() : shows;
+                contentFor = held;
+            }
+            return content;
+        } catch (Throwable e) {
+            return OptionalInt.empty();
+        }
     }
 
     static void jeiStopped() {
@@ -241,8 +347,10 @@ public final class JeiRestart {
         RestartPlan.Decision decision = PLAN.tick(JEI);
         switch (decision.verdict()) {
             case UNCHANGED -> LOGGER.info("CraftBridge: {} recipe update(s) from the server changed nothing JEI"
-                    + " shows; JEI not restarted", decision.updates());
+                    + " shows{}; JEI not restarted", decision.updates(),
+                    decision.sync() ? " (it synced its recipes again, with the same content)" : "");
             case RESTART -> restart(decision);
+            case PASS_ON -> passOn(decision);
             case WAIT, NOTHING -> {
             }
         }
@@ -263,6 +371,7 @@ public final class JeiRestart {
             Class<?> internal = Class.forName(JEI_INTERNAL, true, JeiRestart.class.getClassLoader());
             restartHook = find(internal, "restartJei");
             fallbackCheck = find(internal, "hasClientFallbackRecipes");
+            syncedCheck = find(internal, "hasClientSyncedRecipes");
             handlerDropsRecipes = find(internal, "clearClientRecipes") != null;
         } catch (Throwable e) {
             // JEI's internals are not where they were: nothing is held, nothing is restarted.
@@ -303,6 +412,27 @@ public final class JeiRestart {
             // Not accessible, or JEI refused. Nothing is lost but the tiles.
             LOGGER.info("CraftBridge: could not restart JEI ({}); rejoin to see the server's new custom items and"
                     + " recipes", cause.toString());
+        } finally {
+            PLAN.restartDone();
+        }
+    }
+
+    /**
+     * Answer the recipe updates that were held the way JEI does, once: on a server that is not
+     * (known to be) a CraftBridge server what JEI does with a recipe update is JEI's business.
+     */
+    private static void passOn(RestartPlan.Decision why) {
+        try {
+            Loader with = loader;
+            if (with == null || !with.runJeisRecipeUpdate()) {
+                LOGGER.warn("CraftBridge: could not hand {} recipe update(s) on to JEI; it shows what it showed"
+                        + " before them until it next restarts", why.updates());
+                return;
+            }
+            LOGGER.info("CraftBridge: {} recipe update(s) from the server handed to JEI as one", why.updates());
+        } catch (Throwable e) {
+            // JEI's own handler failed, as it would have inside the packet handler.
+            LOGGER.warn("CraftBridge: JEI failed to answer {} recipe update(s): {}", why.updates(), e.toString());
         } finally {
             PLAN.restartDone();
         }

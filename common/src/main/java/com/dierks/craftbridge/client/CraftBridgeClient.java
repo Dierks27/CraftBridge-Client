@@ -117,6 +117,8 @@ public final class CraftBridgeClient {
         this.helloAttemptsLeft = HELLO_ATTEMPTS;
         this.gaveUpOnHello = false;
         this.nextHelloTick = tick + FIRST_HELLO_TICKS;
+        // Until the hello is answered or given up on, nobody knows whose recipe updates these are.
+        JeiRestart.connecting();
     }
 
     public void disconnected() {
@@ -515,6 +517,7 @@ public final class CraftBridgeClient {
             // Nobody answered: there is no CraftBridge here (any more). Recipes stored for this
             // address belonged to a server that had it, and must not go on showing in JEI.
             gaveUpOnHello = true;
+            JeiRestart.serverSilent();
             noRecipesFromThisServer();
         }
         if (pending.isEmpty()) {

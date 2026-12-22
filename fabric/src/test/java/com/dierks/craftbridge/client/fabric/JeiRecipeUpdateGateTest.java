@@ -5,6 +5,8 @@ import net.fabricmc.fabric.api.event.Event;
 import net.fabricmc.fabric.api.event.EventFactory;
 import org.junit.jupiter.api.Test;
 
+import java.util.OptionalInt;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -125,6 +127,13 @@ class JeiRecipeUpdateGateTest {
         assertFalse(gate.runJeisRecipeUpdate());
         serverSendsARecipeUpdate(event);
         assertEquals(2, restarts[0]);
+    }
+
+    @Test
+    void nothingIsConcludedAboutRecipesTheGateDoesNotKnow() {
+        JeiRecipeUpdateGate gate = new JeiRecipeUpdateGate(() -> true, runnableEvent());
+        assertEquals(OptionalInt.empty(), gate.contentOf(new Object()),
+                "only Fabric API's own synced recipes are compared; anything else counts as new");
     }
 
     @Test

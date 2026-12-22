@@ -10,20 +10,38 @@ Works with every CraftBridge the mod worked with before; nothing in the link cha
   starts itself, inside the packet handler, for every recipe update the server sends, and a Paper
   server sends one to every player each time any plugin adds or removes a single recipe. A reload
   that re-registers a hundred recipes was about two hundred JEI restarts in a row. The restarts
-  were JEI's own, not the mod's; the mod now stands in front of them. Once the server has answered
-  the hello, recipe updates are held, and when they have been quiet for a second the whole burst
-  is answered once: with one JEI restart if the server synced its recipes or sent a different
-  catalog or different recipes, and with none if nothing JEI shows changed (the log then says
-  `N recipe update(s) from the server changed nothing JEI shows`). Joining, and every server
-  without CraftBridge, are as before: until the hello is answered every update goes straight to
-  JEI.
+  were JEI's own, not the mod's; the mod now stands in front of them. On a CraftBridge server
+  (one that answered the hello) recipe updates are held, and when they have been quiet for a
+  second the whole burst is answered once: with one JEI restart if the server synced other
+  recipes than JEI has or sent a different catalog or different recipes, and with none if
+  nothing JEI shows changed (the log then says `N recipe update(s) from the server changed
+  nothing JEI shows`).
+* **The same storm on a server that has not answered the hello.** 0.5.2 at first held updates
+  only once the hello was answered, so a reload in the first seconds after joining, or on a
+  server whose answer never arrives, still froze the game. Now, on a server that is not known to
+  be a CraftBridge server, the first update of a burst goes to JEI at once, exactly as without
+  the mod, and the updates that follow within a second are held and answered with one run of
+  JEI's own handler: two restarts where there were two hundred, and no change at all for a server
+  that sends one update at a time. While the hello is still out (up to ten seconds after
+  joining), an update that no recipe sync came with waits for the answer, so a reload right
+  after joining a CraftBridge server never reaches the handler that would drop its recipes. The
+  sync and the recipe update a server sends on a join go straight to JEI, as before.
+* **A server that sends its recipes again unchanged no longer restarts JEI.** A recipe sync that
+  came with a recipe update always restarted JEI, whatever was in it. CraftBridge sends the sync
+  again after a reload, on `/craftbridge jei resync` and when the server finishes loading, mostly
+  with the recipes JEI already has. The synced recipes are now compared with the ones JEI read
+  when it last started, by what they display (in any order, a textured head by its texture and
+  not its random profile id), and the same recipes again restart nothing; the log says `it
+  synced its recipes again, with the same content`. Where the comparison cannot be made, the
+  sync counts as new and costs the one restart it cost before.
 * **After such a reload JEI had lost the server's recipes and said "This Paper server does not
   provide recipes to JEI" (JEI 31, Minecraft 26.3).** JEI 31 drops the synced recipes whenever a
   recipe update arrives without a fresh recipe sync, which every one of those updates does, and
   CraftBridge up to 0.20.1 does not sync again after another plugin's reload. Because held updates
-  no longer reach JEI's handler, it no longer drops them. Where it has dropped them all the same
-  (an update that slipped through before the hello), the mod hands JEI the synced recipes Fabric
-  API still holds and restarts it once.
+  no longer reach JEI's handler on a CraftBridge server, it no longer drops them. Where it has
+  dropped them all the same (the gate could not be installed for a while, or the hello was
+  answered only after it had been given up on), the mod hands JEI the synced recipes Fabric API
+  still holds and restarts it once.
 * **JEI restarted for recipes that had not changed.** Recipe sets were compared by their bytes. A
   textured head (a mailbox, a Personal Computer) gets a new random profile id every time its
   plugin builds it, and a server lists its recipes in whatever order its map has them, so after a
@@ -46,7 +64,18 @@ Works with every CraftBridge the mod worked with before; nothing in the link cha
 ### Known
 
 * While the updates are held, a restart that is owed waits until JEI's recipe screen is closed,
-  as the mod's own restarts always have.
+  as the mod's own restarts always have. That now also holds for JEI's own answer on a server
+  without CraftBridge.
+* On a CraftBridge server JEI answers a recipe update about a second after the last one, not at
+  once.
+* On a server without CraftBridge the mod is no longer entirely out of JEI's way: recipe updates
+  that come within a second of the one before are answered together, about a second after the
+  last. And in the first ten seconds after joining, while the mod is still asking whether the
+  server has CraftBridge, a recipe update that no recipe sync came with (not the one JEI starts
+  on) is held until the server answers or the mod gives up asking.
+* On a server that never answers the hello (no CraftBridge, or its channel never reaches the
+  client), JEI 31 still drops the synced recipes when an update comes without a sync: that is
+  JEI's own rule, and there it is left to JEI.
 * If a server really changes its recipes and never syncs them again, JEI goes on showing the set
   it last synced. The exact recipes from the link are current either way.
 * The gate leans on JEI's lifecycle event and on the field Fabric API keeps an event's invoker in;
