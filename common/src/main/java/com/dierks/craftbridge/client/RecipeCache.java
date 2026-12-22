@@ -3,7 +3,11 @@ package com.dierks.craftbridge.client;
 import com.dierks.craftbridge.link.LinkProtocol;
 import com.dierks.craftbridge.link.VarInts;
 import com.mojang.logging.LogUtils;
+import com.mojang.authlib.properties.Property;
 import net.minecraft.core.RegistryAccess;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.component.ResolvableProfile;
 import org.slf4j.Logger;
 
 import java.io.IOException;
@@ -12,6 +16,8 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
+import java.util.TreeSet;
 
 /**
  * The server's recipes with their exact ingredients, as they arrive and as they are kept
@@ -78,6 +84,106 @@ public final class RecipeCache {
         }
         // 0 is "no recipes at all"; a real set never claims it.
         return hash == 0 ? 1 : hash;
+    }
+
+    /**
+     * A number for what a set <em>shows</em>, where {@link #fingerprint} is one for its bytes.
+     * Two sets JEI would draw alike have the same one, whatever order the server listed the
+     * recipes in and however it cut them into parts.
+     *
+     * <p>It exists for textured heads. A plugin that builds a head gives it a profile with a
+     * random id, a new one every time the item is built, so after a plugin reload the same
+     * recipes arrive with other bytes; a server walks its recipes in whatever order its map has
+     * them, which a reload also changes. Neither is a reason to restart JEI. A head with a
+     * texture is therefore compared by its texture, and by everything else on the stack, and not
+     * by the id.
+     *
+     * <p>Only ever compared with another one worked out in the same game session.
+     *
+     * @return 0 for no recipes at all, and never 0 otherwise
+     */
+    static int contentFingerprint(List<LinkProtocol.Recipes> parts, RegistryAccess registries) {
+        int hash = 0;
+        int count = 0;
+        for (LinkProtocol.Recipes part : parts) {
+            int[] stacks = new int[part.stacks().size()];
+            for (int i = 0; i < stacks.length; i++) {
+                stacks[i] = stackHash(part.stacks().get(i), registries);
+            }
+            for (LinkProtocol.RecipeDisplay recipe : part.recipes()) {
+                int one = Objects.hash(recipe.id(), recipe.kind(), recipe.width(), recipe.height(),
+                        recipe.cookTime(), recipe.experienceMillis(), stackAt(stacks, recipe.result()));
+                for (List<Integer> slot : recipe.slots()) {
+                    int choices = 1;
+                    for (int index : slot) {
+                        choices = 31 * choices + stackAt(stacks, index);
+                    }
+                    one = 31 * one + choices;
+                }
+                hash += scrambled(one); // a sum: the order the recipes come in does not count
+                count++;
+            }
+        }
+        if (count == 0) {
+            return 0;
+        }
+        hash = 31 * hash + count;
+        return hash == 0 ? 1 : hash;
+    }
+
+    /** As {@link #contentFingerprint(List, RegistryAccess)}, from the parts as they arrived. */
+    static int contentFingerprint(Stored set, RegistryAccess registries) {
+        if (registries == null) {
+            return set.fingerprint();
+        }
+        try {
+            List<LinkProtocol.Recipes> parts = new ArrayList<>(set.parts().size());
+            for (byte[] part : set.parts()) {
+                parts.add(LinkProtocol.decodeRecipes(part));
+            }
+            return contentFingerprint(parts, registries);
+        } catch (RuntimeException e) {
+            return set.fingerprint(); // unreadable: its bytes are all there is to compare
+        }
+    }
+
+    /**
+     * One recipe's number, stirred before it is added to the others'. Added as they are, two
+     * recipes that swapped an ingredient would add up to what they did before.
+     */
+    static int scrambled(int hash) {
+        hash ^= hash >>> 16;
+        hash *= 0x85ebca6b;
+        hash ^= hash >>> 13;
+        hash *= 0xc2b2ae35;
+        return hash ^ (hash >>> 16);
+    }
+
+    private static int stackAt(int[] stacks, int index) {
+        return index >= 0 && index < stacks.length ? stacks[index] : -1 - index;
+    }
+
+    /** A stack's blob, by its bytes; a textured head's by everything but its profile's id. */
+    private static int stackHash(byte[] blob, RegistryAccess registries) {
+        try {
+            ItemStack stack = ItemBlobs.decode(blob, registries);
+            ResolvableProfile profile = stack.isEmpty() ? null : stack.get(DataComponents.PROFILE);
+            if (profile == null || profile.partialProfile().properties().isEmpty()) {
+                return Arrays.hashCode(blob);
+            }
+            TreeSet<String> properties = new TreeSet<>();
+            for (Property property : profile.partialProfile().properties().values()) {
+                properties.add(property.name() + '=' + property.value());
+            }
+            ItemStack bare = stack.copy();
+            bare.remove(DataComponents.PROFILE);
+            int hash = Arrays.hashCode(ItemBlobs.encode(bare, registries));
+            hash = 31 * hash + properties.hashCode();
+            hash = 31 * hash + profile.name().orElse("").hashCode();
+            return 31 * hash + Objects.hashCode(profile.skinPatch());
+        } catch (RuntimeException e) {
+            return Arrays.hashCode(blob); // not a stack this client can read: its bytes will do
+        }
     }
 
     static void store(Stored set) {
@@ -150,11 +256,20 @@ public final class RecipeCache {
         ExactRecipes.Built built = ExactRecipes.build(parts, registries);
         LOGGER.info("CraftBridge: read {} of the server's recipe(s) with their exact ingredients{}", built.size(),
                 built.skipped() == 0 ? "" : " (" + built.skipped() + " left out)");
-        return new Loaded(built, stored.fingerprint());
+        int content;
+        try {
+            content = contentFingerprint(parts, registries);
+        } catch (RuntimeException e) {
+            content = stored.fingerprint();
+        }
+        return new Loaded(built, stored.fingerprint(), content);
     }
 
-    /** What JEI is given: the recipes, and the fingerprint of the set they came from (0 for none). */
-    public record Loaded(ExactRecipes.Built recipes, int fingerprint) {
-        public static final Loaded NONE = new Loaded(ExactRecipes.Built.EMPTY, 0);
+    /**
+     * What JEI is given: the recipes, the fingerprint of the set they came from (0 for none) and
+     * the number for what that set shows ({@link #contentFingerprint(List, RegistryAccess)}; 0 for none).
+     */
+    public record Loaded(ExactRecipes.Built recipes, int fingerprint, int content) {
+        public static final Loaded NONE = new Loaded(ExactRecipes.Built.EMPTY, 0, 0);
     }
 }

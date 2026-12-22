@@ -70,9 +70,11 @@ public class CraftBridgeJeiPlugin implements IModPlugin {
     @Override
     public void registerItemSubtypes(ISubtypeRegistration registration) {
         Custom custom = customItems();
+        thisStart = custom;
         // The rules go in with the items: every key JEI asks for from here on, for a tile, a
         // recipe slot or a stack in the hand, is worked out under the catalog JEI was given.
-        CustomItems.registered(custom.stacks(), custom.rules());
+        CustomItems.registered(custom.stacks().subList(0, custom.listed()),
+                custom.stacks().subList(custom.listed(), custom.stacks().size()), custom.rules());
         Set<Item> seen = new HashSet<>();
         StringJoiner layered = new StringJoiner(", ");
         for (ItemStack stack : custom.stacks()) {
@@ -95,7 +97,9 @@ public class CraftBridgeJeiPlugin implements IModPlugin {
 
     @Override
     public void registerExtraIngredients(IExtraIngredientRegistration registration) {
-        Custom custom = customItems();
+        // The same items the subtypes were just registered for: read once per start, not twice.
+        Custom custom = thisStart != null ? thisStart : customItems();
+        thisStart = null;
         if (!custom.stacks().isEmpty()) {
             registration.addExtraItemStacks(custom.stacks());
         }
@@ -116,9 +120,12 @@ public class CraftBridgeJeiPlugin implements IModPlugin {
         }
     }
 
-    /** One of each custom item, and the rules that tell them apart. */
-    private record Custom(List<ItemStack> stacks, ItemIdentity.Rules rules) {
+    /** One of each custom item, the first {@code listed} of them the catalog's, and the rules that tell them apart. */
+    private record Custom(List<ItemStack> stacks, int listed, ItemIdentity.Rules rules) {
     }
+
+    /** What {@link #registerItemSubtypes} read for the JEI start in progress, until it is used. */
+    private Custom thisStart;
 
     /**
      * The server's custom items, one of each: the stored catalog, plus the results of the
@@ -140,19 +147,23 @@ public class CraftBridgeJeiPlugin implements IModPlugin {
             LOGGER.info("CraftBridge: {} custom item(s) from the server's synced recipes that the stored"
                     + " catalog does not list yet", unique.size() - fromCatalog);
         }
-        return new Custom(List.copyOf(unique.values()), catalog.rules());
+        return new Custom(List.copyOf(unique.values()), fromCatalog, catalog.rules());
     }
 
     @Override
     public void onRuntimeAvailable(IJeiRuntime jeiRuntime) {
         JeiScreens.runtimeAvailable(jeiRuntime);
         ExactRecipeDisplays.hideSyncedTwins(jeiRuntime.getRecipeManager());
-        JeiSelfCheck.report(jeiRuntime, ExactRecipeDisplays.registeredRecipes(), "JEI is up");
+        // Said a moment later, from the client tick, and once for however many starts in a row.
+        JeiSelfCheck.owe(jeiRuntime, ExactRecipeDisplays.registeredRecipes());
+        JeiRestart.jeiStarted();
     }
 
     @Override
     public void onRuntimeUnavailable() {
         JeiScreens.runtimeUnavailable();
+        JeiSelfCheck.cancel();
+        JeiRestart.jeiStopped();
     }
 
     @Override

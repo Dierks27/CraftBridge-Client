@@ -74,6 +74,11 @@ final class ExactRecipeDisplays {
         return registered.loaded().fingerprint();
     }
 
+    /** The number for what the set JEI last loaded shows, or 0 when it loaded none. */
+    static int registeredContent() {
+        return registered.loaded().content();
+    }
+
     /** The recipes JEI was last given, as JEI holds them. */
     static ExactRecipes.Built registeredRecipes() {
         return registered.shown();
