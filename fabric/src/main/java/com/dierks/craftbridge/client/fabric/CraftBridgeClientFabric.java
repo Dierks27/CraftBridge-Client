@@ -113,6 +113,8 @@ public final class CraftBridgeClientFabric implements ClientModInitializer {
                     !StoragePanel.scroll(scrolled, mouseX, mouseY, vertical)
                             && !CraftCount.scroll(scrolled, mouseX, mouseY, vertical));
         });
+
+        UnicornHornFabric.register();
     }
 
     private static Collection<RecipeHolder<?>> syncedRecipes() {

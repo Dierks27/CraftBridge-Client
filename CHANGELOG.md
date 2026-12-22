@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.6.0
+
+Works with every CraftBridge the mod worked with before; nothing in the link changed.
+
+### Added
+
+* **A unicorn's horn sits on the horse's head.** HomeCraftManagement's unicorn is a white horse in
+  a painted coat, and its horn is an item display that the server moves along with the body. The
+  horse's head is animated by each client (it nods as it walks, goes down to eat, comes up when
+  it rears, looks about), so the server's horn wiggled and floated beside it. The mod now draws the
+  horn as part of the head, for your own unicorn and for everyone else's, and leaves the server's
+  own horn out of the picture. A standing horse looks as it did before.
+* It is recognised from what the client already has: a horse whose body armour uses the equipment
+  asset `hcm:unicorn`, and the item model `hcm:unicorn_horn` of the server's resource pack. The
+  server needs no update and is not told. Without the pack nothing changes, and any other horse,
+  horn display or item display is left alone. An invisible unicorn has no visible horn.
+* It cannot take anything else down with it: there is no mixin, only the loader's own rendering
+  events, and the server's horn is left out only once the mod has drawn one. If anything it needs
+  is missing or fails, it switches itself off for the rest of the game with one line in the log
+  (`no longer draws the unicorn's horn itself`) and the server's horn is shown as before.
+* On Fabric and on NeoForge, Minecraft 26.2 and 26.3.
+* Known: with a shader pack that draws entity shadows (Iris on Fabric), the server's horn can still
+  cast a small second shadow while the head is down or up.
+
 ## 0.5.2
 
 Works with every CraftBridge the mod worked with before; nothing in the link changed.

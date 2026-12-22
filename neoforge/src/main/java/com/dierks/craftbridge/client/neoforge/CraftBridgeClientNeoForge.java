@@ -49,6 +49,7 @@ public final class CraftBridgeClientNeoForge {
         ChestSort.setHoveredSlotLookup(screen -> screen.getHoveredSlot());
         NeoForge.EVENT_BUS.addListener(EventPriority.LOW, ScreenEvent.MouseButtonPressed.Pre.class,
                 CraftBridgeClientNeoForge::onScreenSortClick);
+        UnicornHornNeoForge.register(modBus);
     }
 
     private static void registerPayloads(RegisterPayloadHandlersEvent event) {

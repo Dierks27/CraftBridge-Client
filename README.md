@@ -1,7 +1,7 @@
 # CraftBridge Client
 
 An **optional** client mod for servers running the [CraftBridge](https://github.com/Dierks27/CraftBridge)
-Paper plugin. It exists to remove one ceiling, and it does nothing else.
+Paper plugin. It exists to remove one ceiling, and it does little else.
 
 At a Linked Workbench the plugin shows JEI what is in nearby storage by writing item stacks
 into the 36 free slots of the open crafting menu, because that is where JEI looks when it
@@ -14,7 +14,8 @@ because you no longer need them.
 answers, it stays dormant for the whole session and JEI behaves as it does with the mod
 uninstalled, with one exception on Fabric: recipe updates that reach the client within a second
 of the one before are answered by JEI together, with one restart instead of one each (see
-Notes). It has no items, no blocks, no keybinds of its own and no config.
+Notes). The unicorn's horn (below) does not need CraftBridge either, only a unicorn and its
+resource pack. It has no items, no blocks, no keybinds of its own and no config.
 
 ## Requirements
 
@@ -27,7 +28,7 @@ Notes). It has no items, no blocks, no keybinds of its own and no config.
 | Server | CraftBridge 0.14+ (link protocol 3); 0.20+ for custom items' real recipes in JEI | CraftBridge 0.14+ on Paper 26.3 (link protocol 3); 0.20+ likewise |
 
 Every target is built from the same sources; download the jar whose name matches your
-Minecraft version and loader, e.g. `craftbridge-client-26.3-fabric-0.5.0.jar`.
+Minecraft version and loader, e.g. `craftbridge-client-26.3-fabric-0.6.0.jar`.
 
 ## What it does
 
@@ -81,11 +82,17 @@ Minecraft version and loader, e.g. `craftbridge-client-26.3-fabric-0.5.0.jar`.
   and "show recipe" / "show uses" work from a tile and from the item in your hand, with or
   without the pack's picture on it. On NeoForge, which a Paper server cannot sync recipes to,
   these are the server recipes JEI shows.
+* **Puts the unicorn's horn on its head.** HomeCraftManagement's unicorn is a horse in a painted
+  coat with an item display for a horn. The server cannot see how a client moves the horse's head,
+  so its horn wiggles beside the head when the horse walks, eats or rears. The mod draws the horn
+  as part of the head instead, on every unicorn in sight, with the model the server's pack has
+  for it.
 
 ## Not in scope
 
-No client-side inventory manipulation, no automation, no rendering changes, no replacement for
-the server's own permission checks. If the server says no, the answer is no.
+No client-side inventory manipulation, no automation, no rendering changes beyond the storage
+panel and the unicorn's horn, no replacement for the server's own permission checks. If the
+server says no, the answer is no.
 
 ## Building
 
@@ -102,8 +109,9 @@ Each target's Minecraft, JEI, Fabric and NeoForge versions are pinned in
 adding a file there and a matrix entry in `.github/workflows/build.yml`.
 
 `./gradlew build` also runs the tests in `common/src/test/java` (through the Fabric module):
-the wire protocol, the item identity rules, and the recipe building against the game's own item
-and recipe classes, for whichever Minecraft the build targets.
+the wire protocol, the item identity rules, the recipe building against the game's own item
+and recipe classes, and the horn's place on the game's own horse models, for whichever Minecraft
+the build targets.
 
 ## Layout
 
@@ -142,7 +150,8 @@ can be diffed byte for byte. `ItemIdentity` is identical outright. Their tests a
 same way (`common/src/test/java/.../link/`), and pin every payload's bytes.
 
 The loader-specific classes do two things each: register the payload types, and pass the
-connection's join/leave/tick events to `CraftBridgeClient`. Everything the mod actually does
+connection's join/leave/tick events to `CraftBridgeClient`. (The horn has a small class of its own
+on each loader, for that loader's rendering events.) Everything the mod actually does
 is in `common/`.
 
 ## Notes
@@ -155,6 +164,20 @@ is in `common/`.
   hooks, which see a click or a scroll before JEI's recipe screen does, act only when the
   pointer is exactly where that button was drawn a moment ago.
 
+* **How the horn is drawn.** `client/worn/` holds it. A `WornPiece` says what is worn for it to be
+  drawn (an equipment asset), which item model it is, which model part it is fixed to and where it
+  sits on that part; a `WornPieceLayer` on the entity's renderer draws it there, after walking the
+  model from its root down to the part, so it has every animation the head has. The layer goes on
+  through Fabric API's `LivingEntityRenderLayerRegistrationCallback` or NeoForge's
+  `EntityRenderersEvent.AddLayers`. The server's own display is recognised by its item model and by
+  riding a unicorn (or standing within a block of one, as it does for a moment when the server
+  moves the horse), and is emptied out of the gathered picture: Fabric API's
+  `LevelExtractionEvents.END_EXTRACTION`, NeoForge's `RegisterRenderStateModifiersEvent`. There is no
+  mixin. The horn's place on the head is HomeCraftManagement's default place for the display
+  (`unicorn.horn_forward: 1.1`, `horn_up: 0.64`) worked back through the horse's model, and a test
+  checks the two against each other on the game's own model; changing those two settings, or
+  `unicorn.horn: false`, only affects players without the mod. Another piece on another entity is
+  another `WornPiece` with a layer on that entity's renderer.
 * **How custom items reach JEI.** JEI decides its item list and its subtypes when it loads its
   plugins, and on joining it does that before the server has answered the hello, so before the
   catalog has arrived. The catalog is written to `config/craftbridge-client/<server>.catalog`
