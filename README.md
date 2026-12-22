@@ -159,11 +159,30 @@ is in `common/`.
   as it arrives and read back whenever JEI loads its plugins. When a catalog arrives that lists
   items JEI was not given, the mod restarts JEI a couple of seconds later (not while JEI's
   recipe screen is open) so they get their tiles without a rejoin. That restart uses JEI's
-  internal `restartJei` hook, because JEI's API has none; if it ever fails, the log says so and
-  a rejoin does the same job. On Fabric the results of the server's own recipes are used as
+  internal `restartJei` hook, because JEI's API has none; on JEI 30 (Minecraft 26.2), which has
+  no such hook, it runs JEI's own answer to a recipe update, a plain stop and start. If it ever
+  fails, the log says so and a rejoin does the same job. On Fabric the results of the server's
+  own recipes are used as
   well: they arrive with the recipes, so a recipe an admin saves mid-session brings its custom
   item along. A resource reload (F3+T) does not help: it rebuilds JEI's ingredient filter
   without re-running its plugins, so the catalog is not re-read.
+* **One JEI restart for a burst of recipe updates, or none (Fabric).** JEI on Fabric stops and
+  starts itself inside the packet handler for every `ClientboundUpdateRecipesPacket`, and a Paper
+  server sends one to everybody each time any plugin adds or removes one recipe: a plugin reload
+  was a couple of hundred JEI restarts in a row. JEI 31 also drops the recipes the server synced
+  whenever such an update comes without a fresh `fabric:recipe_sync`, and then shows the client's
+  built-in recipes. JEI's mixin calls the invoker of its own event,
+  `JeiLifecycleEvents.AFTER_RECIPES_UPDATED`; the mod puts a gate in that invoker's place
+  (`JeiRecipeUpdateGate`, by reflection, since neither JEI's event nor Fabric API's invoker field
+  is API). Until the server has answered the hello, and whenever JEI is not up, the gate runs
+  JEI's invoker at once, so joining and every other server are untouched. After that it holds the
+  updates, and `RestartPlan` answers the burst from the client tick once it has been quiet for a
+  second: one restart if a recipe sync came with it or the catalog or the recipes differ from what
+  JEI loaded, none otherwise; never two for the same data, never two within five seconds, never
+  from inside a restart, and after ten seconds of updates that never pause it decides anyway. If
+  JEI is found showing the client's built-in recipes while Fabric API still holds the synced ones,
+  they are announced to it again and it is restarted once. If the gate cannot be installed the log
+  says so once and JEI is left exactly as it is without the mod.
 * **How a custom item is told apart.** JEI asks, for a stack in its list, in a recipe slot or in
   your hand, what sets it apart from a plain one of its item (`CatalogSubtypes`, rules in the
   shared `link/ItemIdentity`). In order: the plugin-data key the server said names the item,
@@ -191,7 +210,9 @@ is in `common/`.
   through JEI's recipe manager, so each recipe shows once. They are stored in
   `config/craftbridge-client/<server>.recipes` and read whenever JEI loads its plugins, like
   the catalog; JEI is restarted once when a different set (or a different catalog) arrives, not
-  when the same one arrives again. A server that stops sending them (an older plugin, or no
+  when the same one arrives again. "The same" is what the recipes show, not their bytes: a
+  textured head carries a new random profile id every time its plugin builds it. A server that
+  stops sending them (an older plugin, or no
   CraftBridge at all at that address) has its stored recipes dropped. One recipe the mod cannot
   read is left out and named in the log; JEI keeps the synced copy of that one.
 * **The hello is sent a second after joining, not on the join tick.** A Bukkit server announces

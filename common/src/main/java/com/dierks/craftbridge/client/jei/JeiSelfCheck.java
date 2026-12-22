@@ -43,7 +43,44 @@ final class JeiSelfCheck {
 
     private static final Logger LOGGER = LogUtils.getLogger();
 
+    /**
+     * How long JEI must have been up before it is asked. The report costs ten lookups for every
+     * custom item; JEI can start several times in a row (twice on every join, and once for each
+     * recipe update a server sends where nothing holds them back), and one report about where it
+     * ended up says more than one for every start along the way.
+     */
+    static final int SETTLE_TICKS = 40;
+
+    /** The report still owed: the running JEI, what it was given, and how long until it is asked. */
+    private static IJeiRuntime owedRuntime;
+    private static ExactRecipes.Built owedExact;
+    private static int owedIn;
+
     private JeiSelfCheck() {
+    }
+
+    /** JEI came up: report on it once it has stayed up for a moment. */
+    static void owe(IJeiRuntime runtime, ExactRecipes.Built exact) {
+        owedRuntime = runtime;
+        owedExact = exact;
+        owedIn = SETTLE_TICKS;
+    }
+
+    /** JEI went down: there is nothing left to ask the runtime that was owed a report. */
+    static void cancel() {
+        owedRuntime = null;
+        owedExact = null;
+    }
+
+    /** Called every client tick. */
+    static void tick() {
+        if (owedRuntime == null || --owedIn > 0) {
+            return;
+        }
+        IJeiRuntime runtime = owedRuntime;
+        ExactRecipes.Built exact = owedExact;
+        cancel();
+        report(runtime, exact, "JEI is up");
     }
 
     /** Log one report. Never throws. */

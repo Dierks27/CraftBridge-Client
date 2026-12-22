@@ -272,6 +272,7 @@ public final class CraftBridgeClient {
      */
     private void onServerHello(LinkProtocol.ServerHello hello) {
         pluginVersion = hello.pluginVersion();
+        JeiRestart.serverAnswered();
         phantomSlotsOff = hello.phantomSlotsOff();
         sortAllowed = hello.sortAllowed();
         // A hello may be the server starting over (a plugin reload) with no idea the panel is
@@ -292,7 +293,7 @@ public final class CraftBridgeClient {
         if (RecipeCache.clear()) {
             LOGGER.info("CraftBridge: this server does not send exact recipes; dropped the stored ones");
         }
-        JeiRestart.recipesArrived(0);
+        JeiRestart.recipesArrived(0, 0);
     }
 
     private void onStorage(LinkProtocol.Storage message) {
@@ -399,7 +400,7 @@ public final class CraftBridgeClient {
         LOGGER.info("CraftBridge: the server's recipes with exact ingredients, {} part(s), {} bytes",
                 set.parts().size(), bytes);
         RecipeCache.store(set);
-        JeiRestart.recipesArrived(set.fingerprint());
+        JeiRestart.recipesArrived(set.fingerprint(), RecipeCache.contentFingerprint(set, ClientRegistries.current()));
     }
 
     /** The first few names in a catalog, so the log says what arrived and not only how much. */

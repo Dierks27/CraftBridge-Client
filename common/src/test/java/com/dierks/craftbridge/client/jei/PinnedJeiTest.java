@@ -145,4 +145,33 @@ class PinnedJeiTest {
         assertEquals("homecraftmanagement:shaped_test", shaped.id().identifier().toString());
         assertEquals("minecraft:potion", BuiltInRegistries.ITEM.getKey(first.stack().create().getItem()).toString());
     }
+
+    /**
+     * What {@link JeiRestart} looks for in JEI's {@code Internal}, by name. JEI 31 has a restart
+     * hook and a recipe-update handler that drops the synced recipes; JEI 30 has neither. A JEI
+     * with the second and without the first would leave the mod no safe way to restart it.
+     */
+    @Test
+    void jeisInternalsOfferAWayToRestartItThatKeepsTheSyncedRecipes() throws ReflectiveOperationException {
+        Class<?> internal = Class.forName("mezz.jei.common.Internal");
+        assertTrue(java.lang.reflect.Modifier.isStatic(internal.getMethod("hasClientFallbackRecipes").getModifiers()),
+                "how the mod sees that JEI dropped the synced recipes");
+        boolean dropsRecipes = declares(internal, "clearClientRecipes");
+        boolean restartHook = declares(internal, "restartJei");
+        assertTrue(restartHook || !dropsRecipes, "JEI's recipe-update handler drops the synced recipes and there is"
+                + " no restartJei() to use in its place");
+        if (restartHook) {
+            assertTrue(java.lang.reflect.Modifier.isStatic(internal.getMethod("restartJei").getModifiers()));
+            assertEquals(0, internal.getMethod("restartJei").getParameterCount());
+        }
+    }
+
+    private static boolean declares(Class<?> owner, String method) {
+        try {
+            owner.getMethod(method);
+            return true;
+        } catch (NoSuchMethodException e) {
+            return false;
+        }
+    }
 }

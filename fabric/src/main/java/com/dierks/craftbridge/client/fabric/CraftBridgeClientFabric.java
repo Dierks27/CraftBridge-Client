@@ -4,11 +4,13 @@ import com.dierks.craftbridge.client.CraftBridgeClient;
 import com.dierks.craftbridge.client.LinkPayload;
 import com.dierks.craftbridge.client.RecipeResults;
 import com.dierks.craftbridge.client.jei.CraftCount;
+import com.dierks.craftbridge.client.jei.JeiRestart;
 import com.dierks.craftbridge.client.ui.ChestSort;
 import com.dierks.craftbridge.client.ui.StoragePanel;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
+import net.fabricmc.fabric.api.client.recipe.v1.sync.ClientRecipeSynchronizedEvent;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenMouseEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -41,6 +43,9 @@ public final class CraftBridgeClientFabric implements ClientModInitializer {
      */
     private static final Field HOVERED_SLOT = findHoveredSlot();
 
+    /** Keeps JEI from restarting once for every recipe update a CraftBridge server sends. */
+    private final JeiRecipeUpdateGate jeiGate = new JeiRecipeUpdateGate();
+
     @Override
     public void onInitializeClient() {
         for (String channel : LinkPayload.TO_CLIENT) {
@@ -55,13 +60,26 @@ public final class CraftBridgeClientFabric implements ClientModInitializer {
             PayloadTypeRegistry.serverboundPlay().register(type, LinkPayload.codec(type));
         }
 
-        ClientPlayConnectionEvents.JOIN.register((handler, sender, client) ->
-                CraftBridgeClient.get().connected(
-                        (channel, data) -> ClientPlayNetworking.send(LinkPayload.of(channel, data)),
-                        modVersion()));
+        ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> {
+            jeiGate.check();
+            CraftBridgeClient.get().connected(
+                    (channel, data) -> ClientPlayNetworking.send(LinkPayload.of(channel, data)),
+                    modVersion());
+        });
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) ->
                 CraftBridgeClient.get().disconnected());
-        ClientTickEvents.END_CLIENT_TICK.register(client -> CraftBridgeClient.get().clientTick());
+        ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            // Every tick: anything that registers on JEI's event after us rebuilds its invoker
+            // and drops the gate. One field read when it is still in place.
+            jeiGate.check();
+            CraftBridgeClient.get().clientTick();
+        });
+
+        // JEI restarts on a recipe update; whether one is worth a restart depends on whether the
+        // server synced its recipes since JEI last read them. The gate also reaches what only
+        // this loader can: JEI's own handler, and the synced recipes Fabric API holds.
+        JeiRestart.setLoader(jeiGate);
+        ClientRecipeSynchronizedEvent.EVENT.register((client, recipes) -> JeiRestart.recipeSyncArrived());
 
         // The recipes the server synced through Fabric API, read on demand from the current
         // connection's recipe container rather than kept from an event: that container belongs
