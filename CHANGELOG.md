@@ -16,20 +16,20 @@ Works with every CraftBridge the mod worked with before; nothing in the link cha
   recipes than JEI has or sent a different catalog or different recipes, and with none if
   nothing JEI shows changed (the log then says `N recipe update(s) from the server changed
   nothing JEI shows`).
-* **The same storm on a server that has not answered the hello.** 0.5.2 at first held updates
-  only once the hello was answered, so a reload in the first seconds after joining, or on a
-  server whose answer never arrives, still froze the game. Now, on a server that is not known to
-  be a CraftBridge server, the first update of a burst goes to JEI at once, exactly as without
-  the mod, and the updates that follow within a second are held and answered with one run of
-  JEI's own handler: two restarts where there were two hundred, and no change at all for a server
-  that sends one update at a time. While the hello is still out (up to ten seconds after
-  joining), an update that no recipe sync came with waits for the answer, so a reload right
-  after joining a CraftBridge server never reaches the handler that would drop its recipes. The
-  sync and the recipe update a server sends on a join go straight to JEI, as before.
+* **The same storm on a server that has not answered the hello.** A reload in the first seconds
+  after joining, or on a server whose answer never arrives, froze the game the same way. On a
+  server that is not known to be a CraftBridge server, the first update of a burst goes to JEI at
+  once, exactly as without the mod, and the updates that follow within a second are held and
+  answered with one run of JEI's own handler: two restarts where there were two hundred, and no
+  change at all for a server that sends one update at a time. While the hello is still out (up
+  to ten seconds after joining), an update that no recipe sync came with waits for the answer,
+  so a reload right after joining a CraftBridge server never reaches the handler that would drop
+  its recipes. The sync and the recipe update a server sends on a join go straight to JEI, as
+  before.
 * **A server that sends its recipes again unchanged no longer restarts JEI.** A recipe sync that
-  came with a recipe update always restarted JEI, whatever was in it. CraftBridge sends the sync
-  again after a reload, on `/craftbridge jei resync` and when the server finishes loading, mostly
-  with the recipes JEI already has. The synced recipes are now compared with the ones JEI read
+  came with a recipe update always restarted JEI, whatever was in it, and a server that syncs
+  again whenever its recipes may have changed mostly sends the ones JEI already has. The synced
+  recipes are now compared with the ones JEI read
   when it last started, by what they display (in any order, a textured head by its texture and
   not its random profile id), and the same recipes again restart nothing; the log says `it
   synced its recipes again, with the same content`. Where the comparison cannot be made, the
