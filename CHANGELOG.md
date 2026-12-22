@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.7.0
+
+Works with every CraftBridge the mod worked with before; nothing in the link changed. The skirts need
+HomeCraftManagement 0.70.0 or newer on the server.
+
+### Added
+
+* **The princess dresses have real skirts.** HomeCraftManagement paints a dress on the shape of
+  armour, which makes its skirt a pair of trousers. The mod now draws a flared, layered skirt over
+  it, with a waistband and a bow, hung from the player's own body: it turns, leans and sneaks with
+  it, swings and gives way with every step, and lies over the lap on a unicorn, in a boat or on a
+  seat. In the water, in the air and in bed it is pressed flatter. On every player you can see, on
+  mannequins (the figure in the Wardrobe's mirror) and on the figure in your inventory; not in
+  first person, and not on the invisible.
+* It is recognised from what the client already has: worn armour on the chest or the legs with the
+  equipment asset `hcm:dress_<name>`, alone or together with wings (`hcm:dress_<name>__<wings>`),
+  and the item models `hcm:skirt_<name>`, `hcm:skirt_<name>_seated` and `hcm:skirt_<name>_waist` of
+  the server's resource pack. A pack without them changes nothing. Real leggings worn under a dress
+  show below its skirt.
+* Somebody in a skirt is drawn taking smaller steps, a little over a third of the game's own (it
+  swings a runner's legs 80 degrees, which no skirt covers), the Wardrobe's wings are spread wide
+  over the skirt instead of hanging through it, and a cape is held out. Only the picture changes,
+  not how anybody moves.
+* As with the horn there is no mixin, and it cannot take anything else down with it: if anything it
+  needs is missing or fails, the skirts are switched off for the rest of the game with one line in
+  the log (`no longer draws the dresses' skirts itself`) and the painted dress is what is seen.
+* On Fabric and on NeoForge, Minecraft 26.2 and 26.3.
+* Known: on Fabric the figure in the inventory keeps the game's own wing angle, so its wings hang
+  close to the skirt. A real elytra worn over a dress's leggings is left as the game draws it. With a
+  shader pack that draws entity shadows (Iris on Fabric), the shadow of somebody running in a skirt
+  still takes the game's long steps, so its feet reach out from under the skirt.
+
 ## 0.6.0
 
 Works with every CraftBridge the mod worked with before; nothing in the link changed.

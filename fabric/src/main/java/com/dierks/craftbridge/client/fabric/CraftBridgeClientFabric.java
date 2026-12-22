@@ -115,6 +115,7 @@ public final class CraftBridgeClientFabric implements ClientModInitializer {
         });
 
         UnicornHornFabric.register();
+        DressSkirtFabric.register();
     }
 
     private static Collection<RecipeHolder<?>> syncedRecipes() {
